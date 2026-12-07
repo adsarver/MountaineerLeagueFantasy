@@ -36,6 +36,7 @@ const elements = {
   trendChart: document.querySelector("#trend-chart"),
   playerList: document.querySelector("#player-list"),
   matchupList: document.querySelector("#matchup-list"),
+  tradeLog: document.querySelector("#trade-log"),
   seasonAwards: document.querySelector("#season-awards"),
   weeklyAwards: document.querySelector("#weekly-awards"),
   error: document.querySelector("#error-message"),
@@ -614,6 +615,102 @@ function managementTeamName(teamId) {
   );
 }
 
+function computeCompletedTradeRows() {
+  const transactions = state.management.transactions.filter(
+    (transaction) =>
+      transaction.type === "TRADE_ACCEPT" &&
+      transaction.status === "EXECUTED" &&
+      numeric(transaction.scoring_period) >= state.startWeek &&
+      numeric(transaction.scoring_period) <= state.endWeek &&
+      (state.season === "lifetime" ||
+        numeric(transaction.season) === numeric(state.season)),
+  );
+  const itemIndex = new Map();
+  state.management.transactionItems.forEach((item) => {
+    if (!itemIndex.has(item.transaction_id)) {
+      itemIndex.set(item.transaction_id, []);
+    }
+    itemIndex.get(item.transaction_id).push(item);
+  });
+  const rows = transactions
+    .map((transaction) => {
+      const items = (itemIndex.get(transaction.transaction_id) || []).filter(
+        (item) => item.type === "TRADE",
+      );
+      if (!items.length) return null;
+      const teamIds = [
+        ...new Set(
+          items.flatMap((item) => [
+            numeric(item.from_team_id),
+            numeric(item.to_team_id),
+          ]),
+        ),
+      ];
+      if (teamIds.length !== 2) return null;
+      const destinationPoints = new Map(
+        teamIds.map((teamId) => [teamId, 0]),
+      );
+      const enrichedItems = items.map((item) => {
+        const qualifying = state.lineups.filter(
+          (playerWeek) =>
+            numeric(playerWeek.season) === numeric(transaction.season) &&
+            numeric(playerWeek.team_id) === numeric(item.to_team_id) &&
+            numeric(playerWeek.player_id) === numeric(item.player_id) &&
+            numeric(playerWeek.scoring_period) >=
+              numeric(transaction.scoring_period) &&
+            numeric(playerWeek.is_starter) === 1,
+        );
+        const points = round(
+          qualifying.reduce(
+            (total, playerWeek) =>
+              total + numeric(playerWeek.actual_points),
+            0,
+          ),
+        );
+        destinationPoints.set(
+          numeric(item.to_team_id),
+          round(
+            destinationPoints.get(numeric(item.to_team_id)) + points,
+          ),
+        );
+        return {
+          ...item,
+          fromTeamId: numeric(item.from_team_id),
+          toTeamId: numeric(item.to_team_id),
+          points,
+          starts: qualifying.length,
+        };
+      });
+      return {
+        id: transaction.transaction_id,
+        season: numeric(transaction.season),
+        scoringPeriod: numeric(transaction.scoring_period),
+        processDate: transaction.processed_at,
+        teams: teamIds.map((originalTeamId) => ({
+          originalTeamId,
+          syntheticTeamId: managementSyntheticId(
+            transaction.season,
+            originalTeamId,
+          ),
+          name: managementTeamName(
+            managementSyntheticId(transaction.season, originalTeamId),
+          ),
+          receives: enrichedItems.filter(
+            (item) => item.toTeamId === originalTeamId,
+          ),
+          postTradePoints:
+            destinationPoints.get(originalTeamId) || 0,
+        })),
+      };
+    })
+    .filter(Boolean)
+    .sort(
+      (a, b) =>
+        b.season - a.season || b.scoringPeriod - a.scoringPeriod,
+    );
+  return rows;
+}
+
 function computeManagementAwards(seasonRows) {
   const selectedLineupKeys = new Set(
     seasonRows.map(
@@ -793,6 +890,59 @@ function computeManagementAwards(seasonRows) {
     waiverWizard,
     bestTrader,
   };
+}
+
+function renderTradeLog() {
+  const rows = computeCompletedTradeRows();
+  elements.tradeLog.innerHTML = rows.length
+    ? rows
+        .map((trade) => {
+          const [left, right] = trade.teams;
+          const renderSide = (side) => `
+            <div class="trade-side">
+              ${avatar(
+                side.originalTeamId,
+                side.name,
+                true,
+                trade.season,
+              )}
+              <strong>${escapeHtml(side.name)}</strong>
+              <ul>
+                ${side.receives
+                  .map(
+                    (item) => `
+                      <li>
+                        ${escapeHtml(item.player_name)}
+                        <span class="${item.points > 0 ? "positive" : "muted"}">
+                          · ${item.starts ? `${number.format(item.points)} PF in ${item.starts} ${item.starts === 1 ? "start" : "starts"}` : "no starts after trade"}
+                        </span>
+                      </li>
+                    `,
+                  )
+                  .join("")}
+              </ul>
+              <span class="trade-side__points">${number.format(side.postTradePoints)} incoming starter PF</span>
+            </div>
+          `;
+          const date = trade.processDate
+            ? new Date(trade.processDate).toLocaleDateString()
+            : "Processed date unavailable";
+          return `
+            <article class="trade-card">
+              <div class="trade-card__meta">
+                <span>${trade.season} · Week ${trade.scoringPeriod}</span>
+                <span>${escapeHtml(date)}</span>
+              </div>
+              <div class="trade-card__sides">
+                ${renderSide(left)}
+                <span class="trade-arrow" aria-label="traded with">⇄</span>
+                ${renderSide(right)}
+              </div>
+            </article>
+          `;
+        })
+        .join("")
+    : '<p class="panel-note">No processor-confirmed completed trades are present for this window.</p>';
 }
 
 function computeLineupSummaries(rows) {
@@ -1073,17 +1223,82 @@ function avatar(teamId, teamName, small = false, season = state.season) {
   return `<img class="${small ? "award-avatar--small" : "award-avatar"}" src="${escapeHtml(path)}" alt="${escapeHtml(teamName)} profile image" loading="lazy">`;
 }
 
+function stableJokeIndex(entry, length, salt = 0) {
+  const seed = [
+    entry.season || state.season,
+    entry.week || entry.matchup_period || "season",
+    entry.teamId || entry.team_id,
+    round(entry.agonyScore || 0),
+    round(entry.lossMargin || 0),
+    round(entry.projectionUnderperformance || 0),
+    round(entry.opponentOverperformance || 0),
+    salt,
+  ].join("|");
+  let hash = 2166136261;
+  for (const character of seed) {
+    hash ^= character.charCodeAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % length;
+}
+
 function funnyLoserTitle(entry) {
-  if (
-    entry.lossMargin >= entry.projectionUnderperformance &&
-    entry.lossMargin >= entry.opponentOverperformance
-  ) {
-    return "Brought a Juice Box to a Firehose Fight";
+  const team = String(entry.teamName || "This lineup");
+  const marginJokes = [
+    () => `${team} got folded, stapled, and mailed to the group chat`,
+    () => `${team} brought a lawn chair to a demolition derby`,
+    () => `The scoreboard asked ${team} if that was the warm-up`,
+    () => `${team} showed up with main-character energy and got written off before halftime`,
+    () => `${team} ordered a beatdown to go, extra humiliation on the side`,
+    () => `The lineup needed a cigarette, a nap, and a different game plan`,
+  ];
+  const projectionJokes = [
+    () => `${team}'s projection had a better night out than the actual lineup`,
+    () => `ESPN promised a party; ${team} delivered one sad beer and an early Uber`,
+    () => `${team} paid for premium cable and got a blank screen with ads`,
+    () => `The projection model bought dinner; ${team} still didn't put out a score`,
+    () => `${team}'s roster ghosted the spreadsheet after saying "on my way"`,
+    () => `The lineup peaked in the group chat, then filed for emotional bankruptcy`,
+  ];
+  const opponentJokes = [
+    () => `${team} made the opponent look like fantasy porn with the questionable plot`,
+    () => `The other roster chose violence; ${team} chose a participation ribbon`,
+    () => `${team} held the camera while the opponent put on the whole damn show`,
+    () => `${team} walked into a trap and somehow brought their own rope`,
+    () => `The opponent robbed the bank; ${team} drove the getaway car`,
+    () => `${team} spent the week talking shit; the opponent arrived with receipts`,
+  ];
+  const seasonalJokes = [
+    () => `${team} is now the league's cautionary tale with a team logo`,
+    () => `${team} turned one season into an extended public service announcement`,
+    () => `A full-season dumpster fire with surprisingly expensive graphics`,
+    () => `${team} kept saying "trust the process" while the process called the cops`,
+    () => `The season asked for a hero; ${team} volunteered as the caution tape`,
+  ];
+  const isSeasonal = numeric(entry.count) > 1;
+  if (isSeasonal) {
+    return seasonalJokes[
+      stableJokeIndex(entry, seasonalJokes.length, "season")
+    ]();
   }
-  if (entry.projectionUnderperformance >= entry.opponentOverperformance) {
-    return "Projection Fugitive: Still at Large";
+  const dominant = {
+    value: numeric(entry.lossMargin),
+    pool: marginJokes,
+    salt: "margin",
+  };
+  if (numeric(entry.projectionUnderperformance) > dominant.value) {
+    dominant.value = numeric(entry.projectionUnderperformance);
+    dominant.pool = projectionJokes;
+    dominant.salt = "projection";
   }
-  return "The Opponent's Main Character Arc";
+  if (numeric(entry.opponentOverperformance) > dominant.value) {
+    dominant.value = numeric(entry.opponentOverperformance);
+    dominant.pool = opponentJokes;
+    dominant.salt = "opponent";
+  }
+  return dominant.pool[
+    stableJokeIndex(entry, dominant.pool.length, dominant.salt)
+  ]();
 }
 
 function funnyWinnerTitle(entry) {
@@ -2143,6 +2358,7 @@ function render() {
   renderTeamAnalytics(season);
   renderHeadToHead();
   renderMatchups(season);
+  renderTradeLog();
   renderHistory();
 }
 

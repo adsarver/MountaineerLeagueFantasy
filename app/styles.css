@@ -939,6 +939,75 @@ tbody tr:hover {
   color: #a6efd0;
 }
 
+.trade-log-panel {
+  margin-top: 1rem;
+}
+
+.trade-log {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.trade-card {
+  padding: 0.95rem;
+  border: 1px solid rgba(170, 140, 255, 0.28);
+  border-radius: 13px;
+  background: linear-gradient(145deg, rgba(27, 31, 61, 0.85), rgba(12, 25, 43, 0.94));
+}
+
+.trade-card__meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.65rem;
+  color: var(--purple);
+  font-size: 0.7rem;
+  font-weight: 850;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.trade-card__sides {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 0.9rem;
+  align-items: center;
+}
+
+.trade-side {
+  min-width: 0;
+}
+
+.trade-side strong {
+  display: block;
+  overflow: hidden;
+  font-size: 0.92rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trade-side ul {
+  margin: 0.45rem 0 0;
+  padding-left: 1.05rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.55;
+}
+
+.trade-side__points {
+  display: block;
+  margin-top: 0.55rem;
+  color: var(--pf);
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.trade-arrow {
+  color: var(--accent);
+  font-size: 1.4rem;
+  font-weight: 900;
+}
+
 .methodology {
   margin-top: 1rem;
   padding: 1.3rem 1.4rem;
@@ -1058,6 +1127,15 @@ footer {
   .team-metrics,
   .lineup-metrics {
     grid-template-columns: 1fr;
+  }
+
+  .trade-card__sides {
+    grid-template-columns: 1fr;
+  }
+
+  .trade-arrow {
+    justify-self: center;
+    transform: rotate(90deg);
   }
 
   .panel__heading {
