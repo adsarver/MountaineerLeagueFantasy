@@ -37,6 +37,8 @@ const elements = {
   playerList: document.querySelector("#player-list"),
   matchupList: document.querySelector("#matchup-list"),
   tradeLog: document.querySelector("#trade-log"),
+  teamTradeSummary: document.querySelector("#team-trade-summary"),
+  teamTradeLog: document.querySelector("#team-trade-log"),
   seasonAwards: document.querySelector("#season-awards"),
   weeklyAwards: document.querySelector("#weekly-awards"),
   error: document.querySelector("#error-message"),
@@ -615,16 +617,7 @@ function managementTeamName(teamId) {
   );
 }
 
-function computeCompletedTradeRows() {
-  const transactions = state.management.transactions.filter(
-    (transaction) =>
-      transaction.type === "TRADE_ACCEPT" &&
-      transaction.status === "EXECUTED" &&
-      numeric(transaction.scoring_period) >= state.startWeek &&
-      numeric(transaction.scoring_period) <= state.endWeek &&
-      (state.season === "lifetime" ||
-        numeric(transaction.season) === numeric(state.season)),
-  );
+function completedTradeEvents() {
   const itemIndex = new Map();
   state.management.transactionItems.forEach((item) => {
     if (!itemIndex.has(item.transaction_id)) {
@@ -632,11 +625,100 @@ function computeCompletedTradeRows() {
     }
     itemIndex.get(item.transaction_id).push(item);
   });
-  const rows = transactions
-    .map((transaction) => {
-      const items = (itemIndex.get(transaction.transaction_id) || []).filter(
+  return state.management.transactions
+    .filter(
+      (transaction) =>
+        transaction.type === "TRADE_ACCEPT" &&
+        transaction.status === "EXECUTED" &&
+        (itemIndex.get(transaction.transaction_id) || []).some(
+          (item) => item.type === "TRADE",
+        ),
+    )
+    .sort(
+      (a, b) =>
+        Date.parse(a.processed_at || "") -
+          Date.parse(b.processed_at || "") ||
+        numeric(a.scoring_period) - numeric(b.scoring_period),
+    )
+    .map((transaction) => ({
+      transaction,
+      items: (itemIndex.get(transaction.transaction_id) || []).filter(
         (item) => item.type === "TRADE",
+      ),
+    }));
+}
+
+function postTradeStarterProduction(event, item, allEvents) {
+  const currentTime = Date.parse(event.transaction.processed_at || "");
+  const nextOutgoing = allEvents
+    .filter((candidate) => {
+      if (
+        candidate.transaction.transaction_id ===
+          event.transaction.transaction_id ||
+        numeric(candidate.transaction.season) !==
+          numeric(event.transaction.season)
+      ) {
+        return false;
+      }
+      const candidateTime = Date.parse(
+        candidate.transaction.processed_at || "",
       );
+      return (
+        Number.isFinite(currentTime) &&
+        Number.isFinite(candidateTime) &&
+        candidateTime > currentTime &&
+        candidate.items.some(
+          (candidateItem) =>
+            numeric(candidateItem.player_id) === numeric(item.player_id) &&
+            numeric(candidateItem.from_team_id) ===
+              numeric(item.to_team_id),
+        )
+      );
+    })
+    .sort(
+      (a, b) =>
+        Date.parse(a.transaction.processed_at || "") -
+        Date.parse(b.transaction.processed_at || ""),
+    )[0];
+  const endPeriod = nextOutgoing
+    ? numeric(nextOutgoing.transaction.scoring_period)
+    : Number.POSITIVE_INFINITY;
+  const qualifying = state.lineups.filter(
+    (playerWeek) =>
+      numeric(playerWeek.season) ===
+        numeric(event.transaction.season) &&
+      numeric(playerWeek.team_id) === numeric(item.to_team_id) &&
+      numeric(playerWeek.player_id) === numeric(item.player_id) &&
+      numeric(playerWeek.scoring_period) >=
+        numeric(event.transaction.scoring_period) &&
+      numeric(playerWeek.scoring_period) < endPeriod &&
+      numeric(playerWeek.is_starter) === 1,
+  );
+  return {
+    points: round(
+      qualifying.reduce(
+        (total, playerWeek) =>
+          total + numeric(playerWeek.actual_points),
+        0,
+      ),
+    ),
+    starts: qualifying.length,
+  };
+}
+
+function computeCompletedTradeRows({ respectWindow = true } = {}) {
+  const allEvents = completedTradeEvents();
+  const transactions = allEvents.filter(
+    ({ transaction }) =>
+      (!respectWindow ||
+        (numeric(transaction.scoring_period) >= state.startWeek &&
+          numeric(transaction.scoring_period) <= state.endWeek)) &&
+      (state.season === "lifetime" ||
+        numeric(transaction.season) === numeric(state.season)),
+  );
+  const rows = transactions
+    .map((event) => {
+      const { transaction, items } = event;
       if (!items.length) return null;
       const teamIds = [
         ...new Set(
@@ -647,38 +729,31 @@ function computeCompletedTradeRows() {
         ),
       ];
       if (teamIds.length !== 2) return null;
-      const destinationPoints = new Map(
-        teamIds.map((teamId) => [teamId, 0]),
+      const teamPoints = new Map(
+        teamIds.map((teamId) => [
+          teamId,
+          { receivedPoints: 0, sentPoints: 0 },
+        ]),
       );
       const enrichedItems = items.map((item) => {
-        const qualifying = state.lineups.filter(
-          (playerWeek) =>
-            numeric(playerWeek.season) === numeric(transaction.season) &&
-            numeric(playerWeek.team_id) === numeric(item.to_team_id) &&
-            numeric(playerWeek.player_id) === numeric(item.player_id) &&
-            numeric(playerWeek.scoring_period) >=
-              numeric(transaction.scoring_period) &&
-            numeric(playerWeek.is_starter) === 1,
+        const production = postTradeStarterProduction(
+          event,
+          item,
+          allEvents,
         );
-        const points = round(
-          qualifying.reduce(
-            (total, playerWeek) =>
-              total + numeric(playerWeek.actual_points),
-            0,
-          ),
+        teamPoints.get(numeric(item.to_team_id)).receivedPoints = round(
+          teamPoints.get(numeric(item.to_team_id)).receivedPoints +
+            production.points,
         );
-        destinationPoints.set(
-          numeric(item.to_team_id),
-          round(
-            destinationPoints.get(numeric(item.to_team_id)) + points,
-          ),
+        teamPoints.get(numeric(item.from_team_id)).sentPoints = round(
+          teamPoints.get(numeric(item.from_team_id)).sentPoints +
+            production.points,
         );
         return {
           ...item,
           fromTeamId: numeric(item.from_team_id),
           toTeamId: numeric(item.to_team_id),
-          points,
-          starts: qualifying.length,
+          ...production,
         };
       });
       return {
@@ -698,8 +773,16 @@ function computeCompletedTradeRows() {
           receives: enrichedItems.filter(
             (item) => item.toTeamId === originalTeamId,
           ),
-          postTradePoints:
-            destinationPoints.get(originalTeamId) || 0,
+          sends: enrichedItems.filter(
+            (item) => item.fromTeamId === originalTeamId,
+          ),
+          receivedPoints:
+            teamPoints.get(originalTeamId).receivedPoints,
+          sentPoints: teamPoints.get(originalTeamId).sentPoints,
+          netPoints: round(
+            teamPoints.get(originalTeamId).receivedPoints -
+              teamPoints.get(originalTeamId).sentPoints,
+          ),
         })),
       };
     })
@@ -809,7 +892,7 @@ function computeManagementAwards(seasonRows) {
         b.starterActual - a.starterActual,
     )[0];
 
-  const transactionById = new Map(
+  const acquisitionTransactionById = new Map(
     state.management.transactions
       .filter(
         (transaction) =>
@@ -823,10 +906,12 @@ function computeManagementAwards(seasonRows) {
       ]),
   );
   const acquired = new Map();
-  const traded = new Map();
   state.management.transactionItems.forEach((item) => {
-    const transaction = transactionById.get(item.transaction_id);
-    if (!transaction) return;
+    if (item.type !== "ADD") return;
+    const transaction = acquisitionTransactionById.get(
+      item.transaction_id,
+    );
+    if (!transaction || transaction.type === "TRADE_ACCEPT") return;
     const season = numeric(transaction.season);
     const scoringPeriod = numeric(transaction.scoring_period);
     const destinationTeam = numeric(item.to_team_id);
@@ -846,22 +931,15 @@ function computeManagementAwards(seasonRows) {
         total + numeric(playerWeek.actual_points),
       0,
     );
-    const target =
-      item.type === "TRADE"
-        ? traded
-        : item.type === "ADD"
-          ? acquired
-          : null;
-    if (!target) return;
-    if (!target.has(teamId)) {
-      target.set(teamId, {
+    if (!acquired.has(teamId)) {
+      acquired.set(teamId, {
         teamId,
         teamName: managementTeamName(teamId),
         points: 0,
         players: 0,
       });
     }
-    const summary = target.get(teamId);
+    const summary = acquired.get(teamId);
     summary.points += points;
     summary.players += 1;
   });
@@ -874,14 +952,41 @@ function computeManagementAwards(seasonRows) {
       (a, b) =>
         b.points - a.points || a.teamName.localeCompare(b.teamName),
     )[0];
+  const traded = new Map();
+  computeCompletedTradeRows({ respectWindow: false }).forEach((trade) => {
+    trade.teams.forEach((side) => {
+      const teamId = numeric(side.syntheticTeamId);
+      if (!traded.has(teamId)) {
+        traded.set(teamId, {
+          teamId,
+          teamName: side.name,
+          netPoints: 0,
+          receivedPoints: 0,
+          sentPoints: 0,
+          trades: 0,
+          playersReceived: 0,
+          playersSent: 0,
+        });
+      }
+      const summary = traded.get(teamId);
+      summary.netPoints = round(summary.netPoints + side.netPoints);
+      summary.receivedPoints = round(
+        summary.receivedPoints + side.receivedPoints,
+      );
+      summary.sentPoints = round(summary.sentPoints + side.sentPoints);
+      summary.trades += 1;
+      summary.playersReceived += side.receives.length;
+      summary.playersSent += side.sends.length;
+    });
+  });
   const bestTrader = [...traded.values()]
     .map((row) => ({
       ...row,
-      points: round(row.points),
+      netPoints: round(row.netPoints),
     }))
     .sort(
       (a, b) =>
-        b.points - a.points || a.teamName.localeCompare(b.teamName),
+        b.netPoints - a.netPoints || a.teamName.localeCompare(b.teamName),
     )[0];
 
   return {
@@ -892,57 +997,152 @@ function computeManagementAwards(seasonRows) {
   };
 }
 
+function tradeCardMarkup(trade, focusTeamId = null) {
+  const renderSide = (side) => {
+    const focused = numeric(side.syntheticTeamId) === numeric(focusTeamId);
+    const listItems = (items, outgoing) =>
+      items
+        .map(
+          (item) => `
+            <li>
+              ${escapeHtml(item.player_name)}
+              <span class="${item.points > 0 ? (outgoing ? "negative" : "positive") : "muted"}">
+                · ${item.starts ? `${number.format(item.points)} PF in ${item.starts} ${item.starts === 1 ? "start" : "starts"}` : "no starts after trade"}
+              </span>
+            </li>
+          `,
+        )
+        .join("") || '<li class="muted">None</li>';
+    return `
+      <div class="trade-side ${focused ? "trade-side--focus" : ""}">
+        ${avatar(
+          side.originalTeamId,
+          side.name,
+          true,
+          trade.season,
+        )}
+        <strong>${escapeHtml(side.name)}</strong>
+        <ul>
+          <li><strong>Received</strong></li>
+          ${listItems(side.receives, false)}
+          <li><strong>Sent away</strong></li>
+          ${listItems(side.sends, true)}
+        </ul>
+        <span class="trade-side__points">
+          ${number.format(side.receivedPoints)} received PF
+          − ${number.format(side.sentPoints)} sent PF
+        </span>
+        <span class="trade-side__net ${
+          side.netPoints >= 0
+            ? "trade-side__net--positive"
+            : "trade-side__net--negative"
+        }">${signed(side.netPoints)} net</span>
+      </div>
+    `;
+  };
+  const [left, right] = trade.teams;
+  const date = trade.processDate
+    ? new Date(trade.processDate).toLocaleDateString()
+    : "Processed date unavailable";
+  return `
+    <article class="trade-card">
+      <div class="trade-card__meta">
+        <span>${trade.season} · Week ${trade.scoringPeriod}</span>
+        <span>${escapeHtml(date)}</span>
+      </div>
+      <div class="trade-card__sides">
+        ${renderSide(left)}
+        <span class="trade-arrow" aria-label="traded with">⇄</span>
+        ${renderSide(right)}
+      </div>
+    </article>
+  `;
+}
+
+function selectedTeamTrades() {
+  return computeCompletedTradeRows()
+    .map((trade) => ({
+      trade,
+      side: trade.teams.find(
+        (side) =>
+          numeric(side.syntheticTeamId) === numeric(state.teamId),
+      ),
+    }))
+    .filter((entry) => entry.side);
+}
+
+function summarizeSelectedTeamTrades() {
+  const trades = selectedTeamTrades();
+  const summary = {
+    trades: trades.length,
+    wins: 0,
+    losses: 0,
+    neutral: 0,
+    receivedPoints: 0,
+    sentPoints: 0,
+    netPoints: 0,
+    playersReceived: 0,
+    playersSent: 0,
+  };
+  trades.forEach(({ side }) => {
+    summary.receivedPoints = round(
+      summary.receivedPoints + side.receivedPoints,
+    );
+    summary.sentPoints = round(summary.sentPoints + side.sentPoints);
+    summary.netPoints = round(summary.netPoints + side.netPoints);
+    summary.playersReceived += side.receives.length;
+    summary.playersSent += side.sends.length;
+    if (side.netPoints > 0) summary.wins += 1;
+    else if (side.netPoints < 0) summary.losses += 1;
+    else summary.neutral += 1;
+  });
+  return { ...summary, rows: trades.map((entry) => entry.trade) };
+}
+
 function renderTradeLog() {
   const rows = computeCompletedTradeRows();
   elements.tradeLog.innerHTML = rows.length
-    ? rows
-        .map((trade) => {
-          const [left, right] = trade.teams;
-          const renderSide = (side) => `
-            <div class="trade-side">
-              ${avatar(
-                side.originalTeamId,
-                side.name,
-                true,
-                trade.season,
-              )}
-              <strong>${escapeHtml(side.name)}</strong>
-              <ul>
-                ${side.receives
-                  .map(
-                    (item) => `
-                      <li>
-                        ${escapeHtml(item.player_name)}
-                        <span class="${item.points > 0 ? "positive" : "muted"}">
-                          · ${item.starts ? `${number.format(item.points)} PF in ${item.starts} ${item.starts === 1 ? "start" : "starts"}` : "no starts after trade"}
-                        </span>
-                      </li>
-                    `,
-                  )
-                  .join("")}
-              </ul>
-              <span class="trade-side__points">${number.format(side.postTradePoints)} incoming starter PF</span>
-            </div>
-          `;
-          const date = trade.processDate
-            ? new Date(trade.processDate).toLocaleDateString()
-            : "Processed date unavailable";
-          return `
-            <article class="trade-card">
-              <div class="trade-card__meta">
-                <span>${trade.season} · Week ${trade.scoringPeriod}</span>
-                <span>${escapeHtml(date)}</span>
-              </div>
-              <div class="trade-card__sides">
-                ${renderSide(left)}
-                <span class="trade-arrow" aria-label="traded with">⇄</span>
-                ${renderSide(right)}
-              </div>
-            </article>
-          `;
-        })
-        .join("")
+    ? rows.map((trade) => tradeCardMarkup(trade)).join("")
     : '<p class="panel-note">No processor-confirmed completed trades are present for this window.</p>';
+}
+
+function renderTeamTradeAnalytics() {
+  const summary = summarizeSelectedTeamTrades();
+  const stats = [
+    ["Trade net PF", signed(summary.netPoints)],
+    ["Received PF", `+${number.format(summary.receivedPoints)}`],
+    ["Sent PF", `-${number.format(summary.sentPoints)}`],
+    [
+      "Trade record",
+      `${summary.wins}-${summary.losses}-${summary.neutral}`,
+    ],
+    [
+      "Deals / players",
+      `${summary.trades} / ${summary.playersReceived} in`,
+    ],
+  ];
+  elements.teamTradeSummary.innerHTML = stats
+    .map(
+      ([label, value]) => `
+        <article class="team-trade-stat">
+          <span>${escapeHtml(label)}</span>
+          <strong class="${
+            label === "Trade net PF" && summary.netPoints >= 0
+              ? "positive"
+              : label === "Trade net PF"
+                ? "negative"
+                : ""
+          }">${escapeHtml(value)}</strong>
+        </article>
+      `,
+    )
+    .join("");
+  elements.teamTradeLog.innerHTML = summary.rows.length
+    ? summary.rows
+        .map((trade) => tradeCardMarkup(trade, state.teamId))
+        .join("")
+    : '<p class="panel-note">No completed trades for this team in the selected window.</p>';
+  return summary;
 }
 
 function computeLineupSummaries(rows) {
@@ -1420,12 +1620,12 @@ function renderSeasonAwards(
       entry: managementAwards.bestTrader,
       metric:
         managementAwards.bestTrader &&
-        number.format(managementAwards.bestTrader.points),
-      unit: "post-trade starter PF",
+        signed(managementAwards.bestTrader.netPoints),
+      unit: "net trade PF won",
       headline: "The Trade Desk Actually Answered the Phone",
       details:
         managementAwards.bestTrader &&
-        `${managementAwards.bestTrader.players} incoming players produced after completion`,
+        `${signed(managementAwards.bestTrader.receivedPoints)} received − ${number.format(managementAwards.bestTrader.sentPoints)} sent across ${managementAwards.bestTrader.trades} ${managementAwards.bestTrader.trades === 1 ? "trade" : "trades"}`,
       unavailable:
         "No completed trades are present in the ESPN transaction history.",
     },
@@ -2018,6 +2218,9 @@ function renderTeamAnalytics(season) {
     elements.teamProfile.innerHTML = "";
     elements.teamMetrics.innerHTML = "";
     elements.lineupMetrics.innerHTML = "";
+    elements.teamTradeSummary.innerHTML = "";
+    elements.teamTradeLog.innerHTML =
+      '<p class="panel-note">No team selected.</p>';
     return;
   }
   elements.teamProfile.innerHTML = `
@@ -2028,6 +2231,7 @@ function renderTeamAnalytics(season) {
       <p>${summary.wins}-${summary.losses}-${summary.ties} · ${percent.format(summary.winPercentage)}% actual wins · ${number.format(summary.powerScore)} power score</p>
     </div>
   `;
+  const tradeSummary = renderTeamTradeAnalytics();
   const metrics = [
     {
       label: "Points for / game",
@@ -2061,6 +2265,11 @@ function renderTeamAnalytics(season) {
       label: "Close games",
       value: `${summary.closeWins}-${summary.closeLosses}`,
       detail: "Wins-losses within 10 points",
+    },
+    {
+      label: "Trade net PF",
+      value: signed(tradeSummary.netPoints),
+      detail: `${tradeSummary.wins}-${tradeSummary.losses}-${tradeSummary.neutral} · ${tradeSummary.trades} completed`,
     },
   ];
   elements.teamMetrics.innerHTML = metrics

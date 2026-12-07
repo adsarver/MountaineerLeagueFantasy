@@ -315,7 +315,7 @@ input:focus {
 
 .team-metrics {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 0.8rem;
   margin: 0.9rem 0 1rem;
 }
@@ -978,6 +978,13 @@ tbody tr:hover {
   min-width: 0;
 }
 
+.trade-side--focus {
+  padding: 0.75rem;
+  border: 1px solid rgba(246, 183, 60, 0.38);
+  border-radius: 11px;
+  background: rgba(246, 183, 60, 0.06);
+}
+
 .trade-side strong {
   display: block;
   overflow: hidden;
@@ -1000,6 +1007,53 @@ tbody tr:hover {
   color: var(--pf);
   font-size: 0.78rem;
   font-weight: 800;
+}
+
+.trade-side__net {
+  display: inline-flex;
+  margin-top: 0.45rem;
+  padding: 0.3rem 0.55rem;
+  border-radius: 7px;
+  background: rgba(7, 17, 31, 0.62);
+  font-size: 0.82rem;
+  font-weight: 900;
+}
+
+.trade-side__net--positive {
+  color: #72e3b5;
+}
+
+.trade-side__net--negative {
+  color: #ff9a9a;
+}
+
+.team-trade-summary {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.7rem;
+  margin-bottom: 0.9rem;
+}
+
+.team-trade-stat {
+  padding: 0.82rem;
+  border: 1px solid rgba(147, 168, 193, 0.13);
+  border-radius: 11px;
+  background: rgba(19, 37, 61, 0.6);
+}
+
+.team-trade-stat span {
+  display: block;
+  color: var(--muted);
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.team-trade-stat strong {
+  display: block;
+  margin-top: 0.32rem;
+  font-size: 1.18rem;
 }
 
 .trade-arrow {
@@ -1074,6 +1128,10 @@ footer {
   .lineup-metrics {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+
+  .team-trade-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 800px) {
@@ -1105,6 +1163,10 @@ footer {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .team-trade-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .methodology ul {
     grid-template-columns: 1fr;
   }
@@ -1125,7 +1187,8 @@ footer {
   }
 
   .team-metrics,
-  .lineup-metrics {
+  .lineup-metrics,
+  .team-trade-summary {
     grid-template-columns: 1fr;
   }
 
