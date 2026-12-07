@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="robots" content="noindex,nofollow">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Mountaineer Y4 Fantasy Insights</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header class="hero">
+      <div class="hero__content">
+        <p class="eyebrow">ESPN FANTASY FOOTBALL · LEAGUE 1625854625</p>
+        <h1>Mountaineer Y4 <span>Insights</span></h1>
+        <p class="hero__lede">
+          Explore points for, points against, matchup luck, weekly scoring, and
+          lineup value from the league's complete available history.
+        </p>
+      </div>
+      <div class="hero__badge" id="freshness">Loading league data…</div>
+    </header>
+
+    <main>
+      <section class="control-panel" aria-label="Analysis controls">
+        <label>
+          Season
+          <select id="season-select"></select>
+        </label>
+        <label>
+          Matchups
+          <select id="scope-select">
+            <option value="regular">Regular season</option>
+            <option value="all">Regular + playoffs</option>
+            <option value="playoffs">Playoffs</option>
+          </select>
+        </label>
+        <label>
+          Since week
+          <input id="start-week" type="number" min="1" value="4">
+        </label>
+        <label>
+          Through week
+          <input id="end-week" type="number" min="1">
+        </label>
+        <button class="button" id="export-button" type="button">Export summary CSV</button>
+        <p class="control-note">
+          Week ranges are inclusive. Only completed, two-team matchups are counted;
+          scheduled games and playoff byes are excluded.
+        </p>
+      </section>
+
+      <section class="kpis" id="kpis" aria-label="League summary"></section>
+
+      <section class="award-showcase">
+        <div class="panel__heading">
+          <div>
+            <p class="eyebrow">THE LEAGUE AWARDS</p>
+            <h2>Sometimes you win. Sometimes the projections file a police report.</h2>
+          </div>
+          <p class="panel-note">
+            Loser = loss margin + own underperformance + opponent overperformance.
+            Winner = the exact opposite. Season cards use the full completed season;
+            weekly cards use the selected week window.
+          </p>
+        </div>
+        <div class="season-awards" id="season-awards"></div>
+        <h3 class="weekly-awards-title">Weekly hall of pain, glory, and questionable fortune</h3>
+        <div class="weekly-awards" id="weekly-awards"></div>
+      </section>
+
+      <section class="dashboard-grid">
+        <article class="panel panel--wide">
+          <div class="panel__heading">
+            <div>
+              <p class="eyebrow">POWER RANKING</p>
+              <h2 id="bar-title">Points for vs. points against</h2>
+            </div>
+            <div class="legend">
+              <span><i class="dot dot--pf"></i>PF</span>
+              <span><i class="dot dot--pa"></i>PA</span>
+            </div>
+          </div>
+          <div class="chart-scroll">
+            <svg id="bar-chart" class="chart" role="img"></svg>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel__heading">
+            <div>
+              <p class="eyebrow">EFFICIENCY MAP</p>
+              <h2>PF vs. PA</h2>
+            </div>
+          </div>
+          <svg id="scatter-chart" class="chart" role="img"></svg>
+          <p class="panel-note">Top-right scores more and allows more; bottom-right is the strongest quadrant.</p>
+        </article>
+
+        <article class="panel panel--wide">
+          <div class="panel__heading">
+            <div>
+              <p class="eyebrow">LEAGUE TABLE</p>
+              <h2>Summary for the selected window</h2>
+            </div>
+            <p class="panel-note" id="table-note"></p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>PF#</th>
+                  <th>Team</th>
+                  <th>W-L-T</th>
+                  <th>PF</th>
+                  <th>PF/G</th>
+                  <th>PA</th>
+                  <th>PA/G</th>
+                  <th>Diff</th>
+                  <th>All-play</th>
+                  <th>Luck</th>
+                </tr>
+              </thead>
+              <tbody id="summary-body"></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel__heading">
+            <div>
+              <p class="eyebrow">TEAM DETAIL</p>
+              <h2>Weekly scoring</h2>
+            </div>
+            <label class="compact-label">
+              Team
+              <select id="team-select"></select>
+            </label>
+          </div>
+          <svg id="trend-chart" class="chart" role="img"></svg>
+          <div class="legend legend--under">
+            <span><i class="dot dot--pf"></i>Team PF</span>
+            <span><i class="dot dot--pa"></i>Opponent PA</span>
+            <span><i class="dot dot--average"></i>League avg</span>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel__heading">
+            <div>
+              <p class="eyebrow">LINEUP VALUE</p>
+              <h2>Top starter contributions</h2>
+            </div>
+          </div>
+          <div class="player-list" id="player-list"></div>
+        </article>
+
+        <article class="panel panel--wide">
+          <div class="panel__heading">
+            <div>
+              <p class="eyebrow">MATCHUP LOG</p>
+              <h2>Completed matchups</h2>
+            </div>
+          </div>
+          <div class="matchup-list" id="matchup-list"></div>
+        </article>
+      </section>
+
+      <section class="methodology">
+        <h2>How to read this</h2>
+        <ul>
+          <li><strong>PF and PA:</strong> actual fantasy scores from ESPN's matchup schedule.</li>
+          <li><strong>All-play:</strong> the percentage of league teams a team would beat with each week's score.</li>
+          <li><strong>Luck:</strong> actual wins minus expected all-play wins; positive means the schedule helped.</li>
+          <li><strong>Projection error:</strong> actual starter points minus ESPN's projected points.</li>
+        </ul>
+      </section>
+    </main>
+
+    <footer>
+      Local, read-only league snapshot. No ESPN password, cookies, or access tokens are stored.
+    </footer>
+
+    <div id="error-message" class="error" hidden></div>
+  </body>
+</html>
