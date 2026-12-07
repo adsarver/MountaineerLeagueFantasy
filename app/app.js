@@ -648,7 +648,7 @@ function completedTradeEvents() {
     }));
 }
 
-function postTradeStarterProduction(event, item, allEvents) {
+function postTradeProduction(event, item, allEvents) {
   const currentTime = Date.parse(event.transaction.processed_at || "");
   const nextOutgoing = allEvents
     .filter((candidate) => {
@@ -683,26 +683,55 @@ function postTradeStarterProduction(event, item, allEvents) {
   const endPeriod = nextOutgoing
     ? numeric(nextOutgoing.transaction.scoring_period)
     : Number.POSITIVE_INFINITY;
-  const qualifying = state.lineups.filter(
-    (playerWeek) =>
-      numeric(playerWeek.season) ===
-        numeric(event.transaction.season) &&
-      numeric(playerWeek.team_id) === numeric(item.to_team_id) &&
-      numeric(playerWeek.player_id) === numeric(item.player_id) &&
-      numeric(playerWeek.scoring_period) >=
-        numeric(event.transaction.scoring_period) &&
-      numeric(playerWeek.scoring_period) < endPeriod &&
-      numeric(playerWeek.is_starter) === 1,
+  const playerRows = new Map(
+    state.lineups
+      .filter(
+        (playerWeek) =>
+          numeric(playerWeek.season) ===
+            numeric(event.transaction.season) &&
+          numeric(playerWeek.team_id) ===
+            numeric(item.to_team_id) &&
+          numeric(playerWeek.player_id) ===
+            numeric(item.player_id),
+      )
+      .map((playerWeek) => [
+        numeric(playerWeek.scoring_period),
+        playerWeek,
+      ]),
+  );
+  const qualifying = [];
+  for (
+    let period = numeric(event.transaction.scoring_period);
+    period < endPeriod;
+    period += 1
+  ) {
+    const playerWeek = playerRows.get(period);
+    if (!playerWeek) break;
+    qualifying.push(playerWeek);
+  }
+  const points = round(
+    qualifying.reduce(
+      (total, playerWeek) =>
+        total + numeric(playerWeek.actual_points),
+      0,
+    ),
+  );
+  const starterRows = qualifying.filter(
+    (playerWeek) => numeric(playerWeek.is_starter) === 1,
+  );
+  const starterPoints = round(
+    starterRows.reduce(
+      (total, playerWeek) =>
+        total + numeric(playerWeek.actual_points),
+      0,
+    ),
   );
   return {
-    points: round(
-      qualifying.reduce(
-        (total, playerWeek) =>
-          total + numeric(playerWeek.actual_points),
-        0,
-      ),
-    ),
-    starts: qualifying.length,
+    points,
+    starterPoints,
+    benchPoints: round(points - starterPoints),
+    starts: starterRows.length,
+    rosterWeeks: qualifying.length,
   };
 }
 
@@ -736,7 +765,7 @@ function computeCompletedTradeRows({ respectWindow = true } = {}) {
         ]),
       );
       const enrichedItems = items.map((item) => {
-        const production = postTradeStarterProduction(
+        const production = postTradeProduction(
           event,
           item,
           allEvents,
@@ -1007,7 +1036,8 @@ function tradeCardMarkup(trade, focusTeamId = null) {
             <li>
               ${escapeHtml(item.player_name)}
               <span class="${item.points > 0 ? (outgoing ? "negative" : "positive") : "muted"}">
-                · ${item.starts ? `${number.format(item.points)} PF in ${item.starts} ${item.starts === 1 ? "start" : "starts"}` : "no starts after trade"}
+                · ${number.format(item.points)} roster PF
+                <span class="muted">(${number.format(item.starterPoints)} starter + ${number.format(item.benchPoints)} bench)</span>
               </span>
             </li>
           `,
