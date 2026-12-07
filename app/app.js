@@ -3,13 +3,20 @@
 const state = {
   dashboard: null,
   lineups: [],
+  management: { draftPicks: [], transactions: [], transactionItems: [] },
   logos: {},
+  lifetime: null,
+  lifetimeLogoTargets: new Map(),
+  lifetimeOriginalToSynthetic: new Map(),
+  lifetimeSyntheticToOriginal: new Map(),
   season: 2026,
-  startWeek: 4,
+  startWeek: 1,
   endWeek: 12,
   scope: "regular",
   teamId: null,
   summaries: [],
+  lineupSummaries: new Map(),
+  activeTab: "overview",
 };
 
 const elements = {
@@ -32,6 +39,16 @@ const elements = {
   seasonAwards: document.querySelector("#season-awards"),
   weeklyAwards: document.querySelector("#weekly-awards"),
   error: document.querySelector("#error-message"),
+  tabs: [...document.querySelectorAll("[data-tab-target]")],
+  tabPanels: [...document.querySelectorAll("[data-tab-panel]")],
+  teamProfile: document.querySelector("#team-profile"),
+  teamMetrics: document.querySelector("#team-metrics"),
+  lineupMetrics: document.querySelector("#lineup-metrics"),
+  h2hHead: document.querySelector("#h2h-head"),
+  h2hBody: document.querySelector("#h2h-body"),
+  historyKpis: document.querySelector("#history-kpis"),
+  historyBody: document.querySelector("#history-body"),
+  seasonHistoryList: document.querySelector("#season-history-list"),
 };
 
 const svgNamespace = "http://www.w3.org/2000/svg";
@@ -76,6 +93,24 @@ function median(values) {
     : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
+function clamp(value, min = 0, max = 100) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function average(values) {
+  return values.length
+    ? values.reduce((total, value) => total + value, 0) / values.length
+    : 0;
+}
+
+function standardDeviation(values) {
+  if (!values.length) return 0;
+  const mean = average(values);
+  return Math.sqrt(
+    average(values.map((value) => (value - mean) ** 2)),
+  );
+}
+
 function svgElement(name, attributes = {}, text = "") {
   const node = document.createElementNS(svgNamespace, name);
   Object.entries(attributes).forEach(([key, value]) => {
@@ -93,7 +128,152 @@ function clearSvg(svg, width, height, label) {
 }
 
 function getSeason() {
-  return state.dashboard.seasons.find((season) => season.season === state.season);
+  if (state.season === "lifetime") return state.lifetime;
+  return state.dashboard.seasons.find(
+    (season) => season.season === numeric(state.season),
+  );
+}
+
+function buildLifetimeSeason() {
+  state.lifetimeLogoTargets.clear();
+  state.lifetimeSyntheticToOriginal.clear();
+  const seasons = state.dashboard.seasons
+    .slice()
+    .sort((a, b) => a.season - b.season);
+  const keyToSynthetic = new Map();
+  const latestByKey = new Map();
+  const syntheticTeams = [];
+  const originalToSynthetic = new Map();
+
+  seasons.forEach((season) => {
+    season.teams.forEach((team) => {
+      const franchiseKey =
+        team.franchise_id ||
+        team.owner_id ||
+        `team-${team.team_id}`;
+      if (!keyToSynthetic.has(franchiseKey)) {
+        keyToSynthetic.set(franchiseKey, 1001 + keyToSynthetic.size);
+      }
+      const syntheticId = keyToSynthetic.get(franchiseKey);
+      originalToSynthetic.set(
+        `${season.season}-${team.team_id}`,
+        syntheticId,
+      );
+      state.lifetimeSyntheticToOriginal.set(
+        `${syntheticId}-${season.season}`,
+        numeric(team.team_id),
+      );
+      latestByKey.set(franchiseKey, {
+        team,
+        season: season.season,
+        syntheticId,
+        originalTeamId: numeric(team.team_id),
+      });
+    });
+  });
+
+  [...latestByKey.entries()]
+    .sort(([, a], [, b]) =>
+      a.team.team_name.localeCompare(b.team.team_name),
+    )
+    .forEach(([franchiseKey, latest]) => {
+      syntheticTeams.push({
+        ...latest.team,
+        team_id: latest.syntheticId,
+        franchise_id: franchiseKey,
+        original_team_id: latest.originalTeamId,
+        latest_season: latest.season,
+        season: "lifetime",
+      });
+      state.lifetimeLogoTargets.set(latest.syntheticId, {
+        season: latest.season,
+        teamId: latest.originalTeamId,
+      });
+    });
+
+  const syntheticIdFor = (season, teamId) =>
+    originalToSynthetic.get(`${season}-${teamId}`) || 0;
+  const teamNameBySynthetic = new Map(
+    syntheticTeams.map((team) => [team.team_id, team.team_name]),
+  );
+  const matchups = [];
+  const teamWeeks = [];
+  seasons.forEach((season) => {
+    season.matchups.forEach((matchup) => {
+      const homeId = syntheticIdFor(
+        season.season,
+        numeric(matchup.home_team_id),
+      );
+      const awayId = syntheticIdFor(
+        season.season,
+        numeric(matchup.away_team_id),
+      );
+      matchups.push({
+        ...matchup,
+        season: season.season,
+        home_team_id: homeId,
+        away_team_id: awayId,
+        home_team: teamNameBySynthetic.get(homeId) || matchup.home_team,
+        away_team: teamNameBySynthetic.get(awayId) || matchup.away_team,
+        winner_team_id: syntheticIdFor(
+          season.season,
+          numeric(matchup.winner_team_id),
+        ),
+        original_home_team_id: numeric(matchup.home_team_id),
+        original_away_team_id: numeric(matchup.away_team_id),
+      });
+    });
+    season.teamWeeks.forEach((row) => {
+      const teamId = syntheticIdFor(
+        season.season,
+        numeric(row.team_id),
+      );
+      const opponentId = syntheticIdFor(
+        season.season,
+        numeric(row.opponent_id),
+      );
+      teamWeeks.push({
+        ...row,
+        season: season.season,
+        team_id: teamId,
+        opponent_id: opponentId,
+        team_name: teamNameBySynthetic.get(teamId) || row.team_name,
+        opponent_name:
+          teamNameBySynthetic.get(opponentId) || row.opponent_name,
+        original_team_id: numeric(row.team_id),
+        original_opponent_id: numeric(row.opponent_id),
+      });
+    });
+  });
+
+  state.lifetimeOriginalToSynthetic = originalToSynthetic;
+  return {
+    season: "lifetime",
+    leagueName: "Mountaineer Y4 · Lifetime",
+    leagueId: state.dashboard.league.id,
+    teamCount: syntheticTeams.length,
+    regularPeriodCount: Math.max(
+      ...seasons.map((season) => numeric(season.regularPeriodCount)),
+    ),
+    completedRegularPeriod: Math.max(
+      ...seasons.map((season) => numeric(season.completedRegularPeriod)),
+    ),
+    latestScoringPeriod: Math.max(
+      ...seasons.map((season) => numeric(season.latestScoringPeriod)),
+    ),
+    finalScoringPeriod: Math.max(
+      ...seasons.map((season) => numeric(season.finalScoringPeriod)),
+    ),
+    capturedAt: seasons
+      .map((season) => season.capturedAt)
+      .filter(Boolean)
+      .sort()
+      .at(-1),
+    settings: {},
+    teams: syntheticTeams,
+    matchups,
+    teamWeeks,
+  };
 }
 
 function inScope(row) {
@@ -136,6 +316,13 @@ function computeSummaries(season, rows) {
         pointsFor: 0,
         pointsAgainst: 0,
         expectedWins: 0,
+        scoreHistory: [],
+        opponentScores: [],
+        projectedPoints: 0,
+        projectionDelta: 0,
+        projectionAbsoluteError: 0,
+        closeWins: 0,
+        closeLosses: 0,
       },
     ]),
   );
@@ -143,13 +330,26 @@ function computeSummaries(season, rows) {
   rows.forEach((row) => {
     const summary = summaries.get(numeric(row.team_id));
     if (!summary) return;
+    const score = numeric(row.points_for);
+    const opponentScore = numeric(row.points_against);
     summary.games += 1;
-    summary.pointsFor += numeric(row.points_for);
-    summary.pointsAgainst += numeric(row.points_against);
+    summary.pointsFor += score;
+    summary.pointsAgainst += opponentScore;
+    summary.scoreHistory.push(score);
+    summary.opponentScores.push(opponentScore);
+    summary.projectedPoints += numeric(row.projected_points);
+    summary.projectionDelta += numeric(row.projection_difference);
+    summary.projectionAbsoluteError += Math.abs(
+      numeric(row.projection_difference),
+    );
     if (row.result === "W") summary.wins += 1;
     else if (row.result === "L") summary.losses += 1;
     else if (row.result === "TIE") summary.ties += 1;
-    const week = numeric(row.matchup_period);
+    if (Math.abs(score - opponentScore) <= 10) {
+      if (row.result === "W") summary.closeWins += 1;
+      else if (row.result === "L") summary.closeLosses += 1;
+    }
+    const week = `${row.season}-${row.matchup_period}`;
     if (!byWeek.has(week)) byWeek.set(week, []);
     byWeek.get(week).push(row);
   });
@@ -173,21 +373,56 @@ function computeSummaries(season, rows) {
 
   const output = [...summaries.values()]
     .filter((summary) => summary.games)
-    .map((summary) => ({
-      ...summary,
-      pointsFor: round(summary.pointsFor),
-      pointsAgainst: round(summary.pointsAgainst),
-      pfPerGame: round(summary.pointsFor / summary.games),
-      paPerGame: round(summary.pointsAgainst / summary.games),
-      differential: round(summary.pointsFor - summary.pointsAgainst),
-      expectedWins: round(summary.expectedWins),
-      allPlayPercentage: round((summary.expectedWins / summary.games) * 100),
-      luckWins: round(
-        summary.wins + summary.ties * 0.5 - summary.expectedWins,
-      ),
-    }))
-    .sort((a, b) => b.pointsFor - a.pointsFor || a.teamName.localeCompare(b.teamName));
+    .map((summary) => {
+      const pfPerGame = summary.pointsFor / summary.games;
+      const paPerGame = summary.pointsAgainst / summary.games;
+      const opponentAverage = average(summary.opponentScores);
+      const volatility = standardDeviation(summary.scoreHistory);
+      return {
+        ...summary,
+        pointsFor: round(summary.pointsFor),
+        pointsAgainst: round(summary.pointsAgainst),
+        pfPerGame: round(pfPerGame),
+        paPerGame: round(paPerGame),
+        differential: round(summary.pointsFor - summary.pointsAgainst),
+        differentialPerGame: round(pfPerGame - paPerGame),
+        expectedWins: round(summary.expectedWins),
+        allPlayPercentage: round(
+          (summary.expectedWins / summary.games) * 100,
+        ),
+        luckWins: round(
+          summary.wins + summary.ties * 0.5 - summary.expectedWins,
+        ),
+        winPercentage: round(
+          ((summary.wins + summary.ties * 0.5) / summary.games) * 100,
+        ),
+        floor: round(Math.min(...summary.scoreHistory)),
+        ceiling: round(Math.max(...summary.scoreHistory)),
+        volatility: round(volatility),
+        consistency: round(
+          clamp(100 - (pfPerGame ? (volatility / pfPerGame) * 100 : 100)),
+        ),
+        opponentAverage: round(opponentAverage),
+        projectionDeltaPerGame: round(
+          summary.projectionDelta / summary.games,
+        ),
+        projectionAccuracy: round(
+          summary.projectedPoints
+            ? clamp(
+                100 -
+                  (summary.projectionAbsoluteError /
+                    summary.projectedPoints) *
+                    100,
+              )
+            : 0,
+        ),
+      };
+    });
 
+  output.sort(
+    (a, b) =>
+      b.pointsFor - a.pointsFor || a.teamName.localeCompare(b.teamName),
+  );
   output.forEach((summary, index) => {
     summary.pfRank = index + 1;
   });
@@ -198,6 +433,30 @@ function computeSummaries(season, rows) {
     )
     .forEach((summary, index) => {
       summary.paRank = index + 1;
+    });
+  const leagueAverage = average(output.map((row) => row.pfPerGame));
+  const pfValues = output.map((row) => row.pfPerGame);
+  const minPf = Math.min(...pfValues);
+  const maxPf = Math.max(...pfValues);
+  output.forEach((row) => {
+    const relativePf =
+      maxPf === minPf
+        ? 50
+        : ((row.pfPerGame - minPf) / (maxPf - minPf)) * 100;
+    row.strengthOfSchedule = round(row.opponentAverage - leagueAverage);
+    row.powerScore = round(
+      row.allPlayPercentage * 0.45 +
+        relativePf * 0.35 +
+        row.winPercentage * 0.2,
+    );
+  });
+  output
+    .sort(
+      (a, b) =>
+        b.powerScore - a.powerScore || a.teamName.localeCompare(b.teamName),
+    )
+    .forEach((row, index) => {
+      row.powerRank = index + 1;
     });
   return output;
 }
@@ -244,15 +503,21 @@ function aggregateAward(entries, teamKey, scoreKey) {
 
 function computeAwards(rows) {
   const byKey = new Map(
-    rows.map((row) => [`${row.matchup_period}-${row.team_id}`, row]),
+    rows.map((row) => [
+      `${row.season}-${row.matchup_period}-${row.team_id}`,
+      row,
+    ]),
   );
   const losers = [];
   const winners = [];
   const escapes = [];
   rows.forEach((row) => {
-    const opponent = byKey.get(`${row.matchup_period}-${row.opponent_id}`);
+    const opponent = byKey.get(
+      `${row.season}-${row.matchup_period}-${row.opponent_id}`,
+    );
     if (!opponent || row.result === "PENDING" || row.result === "BYE") return;
     const common = {
+      season: numeric(row.season),
       week: numeric(row.matchup_period),
       teamId: numeric(row.team_id),
       teamName: row.team_name,
@@ -300,18 +565,28 @@ function computeAwards(rows) {
     }
   });
 
-  const weekly = [...new Set(rows.map((row) => numeric(row.matchup_period)))]
-    .sort((a, b) => a - b)
-    .map((week) => ({
+  const weeklyPeriods = [
+    ...new Map(
+      rows.map((row) => [
+        `${row.season}-${row.matchup_period}`,
+        {
+          season: numeric(row.season),
+          week: numeric(row.matchup_period),
+        },
+      ]),
+    ).values(),
+  ].sort((a, b) => a.season - b.season || a.week - b.week);
+  const weekly = weeklyPeriods.map(({ season, week }) => ({
+      season,
       week,
       loser: losers
-        .filter((entry) => entry.week === week)
+        .filter((entry) => entry.season === season && entry.week === week)
         .sort((a, b) => b.agonyScore - a.agonyScore)[0],
       winner: winners
-        .filter((entry) => entry.week === week)
+        .filter((entry) => entry.season === season && entry.week === week)
         .sort((a, b) => b.triumphScore - a.triumphScore)[0],
       escape: escapes
-        .filter((entry) => entry.week === week)
+        .filter((entry) => entry.season === season && entry.week === week)
         .sort((a, b) => b.projectionSwing - a.projectionSwing)[0],
     }));
 
@@ -323,8 +598,461 @@ function computeAwards(rows) {
   };
 }
 
-function logoPath(teamId) {
-  return state.logos.logos?.[`${state.season}-${teamId}`] || "";
+function managementSyntheticId(season, originalTeamId) {
+  return state.season === "lifetime"
+    ? state.lifetimeOriginalToSynthetic.get(
+        `${season}-${numeric(originalTeamId)}`,
+      ) || 0
+    : numeric(originalTeamId);
+}
+
+function managementTeamName(teamId) {
+  return (
+    getSeason().teams.find(
+      (team) => numeric(team.team_id) === numeric(teamId),
+    )?.team_name || `Team ${teamId}`
+  );
+}
+
+function computeManagementAwards(seasonRows) {
+  const selectedLineupKeys = new Set(
+    seasonRows.map(
+      (row) =>
+        `${row.season}-${row.matchup_period}-${numeric(
+          row.original_team_id ?? row.team_id,
+        )}`,
+    ),
+  );
+  const draftedKeys = new Map();
+  const draftGroups = new Map();
+  state.management.draftPicks.forEach((pick) => {
+    const season = numeric(pick.season);
+    const originalTeamId = numeric(pick.team_id);
+    if (
+      state.season !== "lifetime" &&
+      season !== numeric(state.season)
+    ) {
+      return;
+    }
+    const teamId = managementSyntheticId(season, originalTeamId);
+    const key = `${season}-${originalTeamId}-${pick.player_id}`;
+    draftedKeys.set(key, {
+      teamId,
+      teamName: managementTeamName(teamId),
+      season,
+      playerId: numeric(pick.player_id),
+      playerName: pick.player_name,
+      round: numeric(pick.round),
+      overallPick: numeric(pick.overall_pick),
+      points: 0,
+      starts: 0,
+    });
+    if (!draftGroups.has(teamId)) {
+      draftGroups.set(teamId, {
+        teamId,
+        teamName: managementTeamName(teamId),
+        points: 0,
+        picks: 0,
+        starts: 0,
+        topPlayer: "",
+        topPlayerPoints: 0,
+      });
+    }
+    draftGroups.get(teamId).picks += 1;
+  });
+
+  state.lineups.forEach((row) => {
+    if (
+      numeric(row.is_starter) !== 1 ||
+      !selectedLineupKeys.has(
+        `${row.season}-${row.matchup_period}-${row.team_id}`,
+      )
+    ) {
+      return;
+    }
+    const key = `${row.season}-${row.team_id}-${row.player_id}`;
+    const drafted = draftedKeys.get(key);
+    if (!drafted) return;
+    drafted.points += numeric(row.actual_points);
+    drafted.starts += 1;
+  });
+  draftedKeys.forEach((player) => {
+    const group = draftGroups.get(player.teamId);
+    if (!group) return;
+    group.points += player.points;
+    group.starts += player.starts;
+    if (player.points > group.topPlayerPoints) {
+      group.topPlayerPoints = round(player.points);
+      group.topPlayer = player.playerName;
+    }
+  });
+  const drafting = [...draftGroups.values()]
+    .map((group) => ({
+      ...group,
+      points: round(group.points),
+      pointsPerPick: round(group.points / Math.max(group.picks, 1)),
+    }))
+    .sort(
+      (a, b) =>
+        b.pointsPerPick - a.pointsPerPick ||
+        b.points - a.points ||
+        a.teamName.localeCompare(b.teamName),
+    )[0];
+
+  const lineupRows = [...computeLineupSummaries(seasonRows).values()];
+  const lineupSavant = lineupRows
+    .filter((row) => row.weekCount)
+    .map((row) => ({
+      ...row,
+      teamName: managementTeamName(row.teamId),
+    }))
+    .sort(
+      (a, b) =>
+        b.startEfficiency - a.startEfficiency ||
+        b.starterActual - a.starterActual,
+    )[0];
+
+  const transactionById = new Map(
+    state.management.transactions
+      .filter(
+        (transaction) =>
+          transaction.status === "EXECUTED" &&
+          (state.season === "lifetime" ||
+            numeric(transaction.season) === numeric(state.season)),
+      )
+      .map((transaction) => [
+        transaction.transaction_id,
+        transaction,
+      ]),
+  );
+  const acquired = new Map();
+  const traded = new Map();
+  state.management.transactionItems.forEach((item) => {
+    const transaction = transactionById.get(item.transaction_id);
+    if (!transaction) return;
+    const season = numeric(transaction.season);
+    const scoringPeriod = numeric(transaction.scoring_period);
+    const destinationTeam = numeric(item.to_team_id);
+    const teamId = managementSyntheticId(season, destinationTeam);
+    if (!teamId) return;
+    const qualifying = state.lineups.filter(
+      (playerWeek) =>
+        numeric(playerWeek.season) === season &&
+        numeric(playerWeek.team_id) === destinationTeam &&
+        numeric(playerWeek.player_id) === numeric(item.player_id) &&
+        numeric(playerWeek.scoring_period) >= scoringPeriod &&
+        numeric(playerWeek.is_starter) === 1,
+    );
+    if (!qualifying.length) return;
+    const points = qualifying.reduce(
+      (total, playerWeek) =>
+        total + numeric(playerWeek.actual_points),
+      0,
+    );
+    const target =
+      item.type === "TRADE"
+        ? traded
+        : item.type === "ADD"
+          ? acquired
+          : null;
+    if (!target) return;
+    if (!target.has(teamId)) {
+      target.set(teamId, {
+        teamId,
+        teamName: managementTeamName(teamId),
+        points: 0,
+        players: 0,
+      });
+    }
+    const summary = target.get(teamId);
+    summary.points += points;
+    summary.players += 1;
+  });
+  const waiverWizard = [...acquired.values()]
+    .map((row) => ({
+      ...row,
+      points: round(row.points),
+    }))
+    .sort(
+      (a, b) =>
+        b.points - a.points || a.teamName.localeCompare(b.teamName),
+    )[0];
+  const bestTrader = [...traded.values()]
+    .map((row) => ({
+      ...row,
+      points: round(row.points),
+    }))
+    .sort(
+      (a, b) =>
+        b.points - a.points || a.teamName.localeCompare(b.teamName),
+    )[0];
+
+  return {
+    bestDrafter: drafting,
+    lineupSavant,
+    waiverWizard,
+    bestTrader,
+  };
+}
+
+function computeLineupSummaries(rows) {
+  const selectedTeams = new Map(
+    rows.map(
+      (row) => [
+        `${row.season}-${row.matchup_period}-${numeric(
+          row.original_team_id ?? row.team_id,
+        )}`,
+        numeric(row.team_id),
+      ],
+    ),
+  );
+  const summaries = new Map();
+  state.lineups.forEach((row) => {
+    const key = `${row.season}-${row.matchup_period}-${row.team_id}`;
+    if (!selectedTeams.has(key)) return;
+    const teamId = selectedTeams.get(key);
+    if (!summaries.has(teamId)) {
+      summaries.set(teamId, {
+        teamId,
+        weeks: new Set(),
+        starterActual: 0,
+        starterProjected: 0,
+        benchActual: 0,
+        benchProjected: 0,
+        starterEntries: 0,
+        benchEntries: 0,
+      });
+    }
+    const summary = summaries.get(teamId);
+    summary.weeks.add(`${row.season}-${row.matchup_period}`);
+    if (numeric(row.is_starter) === 1) {
+      summary.starterActual += numeric(row.actual_points);
+      summary.starterProjected += numeric(row.projected_points);
+      summary.starterEntries += 1;
+    } else if (numeric(row.lineup_slot_id) !== 21) {
+      summary.benchActual += numeric(row.actual_points);
+      summary.benchProjected += numeric(row.projected_points);
+      summary.benchEntries += 1;
+    }
+  });
+  summaries.forEach((summary) => {
+    const weekCount = Math.max(summary.weeks.size, 1);
+    const totalAvailable = summary.starterActual + summary.benchActual;
+    summary.weekCount = weekCount;
+    summary.starterActual = round(summary.starterActual);
+    summary.starterProjected = round(summary.starterProjected);
+    summary.benchActual = round(summary.benchActual);
+    summary.benchProjected = round(summary.benchProjected);
+    summary.totalAvailable = round(totalAvailable);
+    summary.startEfficiency = round(
+      totalAvailable ? (summary.starterActual / totalAvailable) * 100 : 0,
+    );
+    summary.projectionAccuracy = round(
+      summary.starterProjected
+        ? clamp(
+            100 -
+              (Math.abs(
+                summary.starterActual - summary.starterProjected,
+              ) /
+                summary.starterProjected) *
+                100,
+          )
+        : 0,
+    );
+    summary.benchPointsPerWeek = round(summary.benchActual / weekCount);
+    summary.starterPointsPerWeek = round(summary.starterActual / weekCount);
+  });
+  return summaries;
+}
+
+function computeHistory() {
+  const franchises = new Map();
+  const seasonCards = [];
+  let totalTeamWeeks = 0;
+  let totalPoints = 0;
+  let highestScore = null;
+
+  state.dashboard.seasons.forEach((season) => {
+    const completedRows = season.teamWeeks.filter(
+      (row) => row.is_complete && !row.is_bye,
+    );
+    const regularRows = completedRows.filter(
+      (row) => row.phase === "regular",
+    );
+    const scoringRows = regularRows.length ? regularRows : completedRows;
+    const summaries = computeSummaries(season, scoringRows);
+    const pfLeader = summaries
+      .slice()
+      .sort((a, b) => b.pointsFor - a.pointsFor)[0];
+    const seasonHigh = scoringRows
+      .slice()
+      .sort((a, b) => numeric(b.points_for) - numeric(a.points_for))[0];
+    const playoffRows = season.matchups
+      .filter(
+        (matchup) =>
+          matchup.is_complete &&
+          matchup.playoff_tier === "WINNERS_BRACKET",
+      )
+      .sort(
+        (a, b) =>
+          numeric(b.matchup_period) - numeric(a.matchup_period),
+      );
+    const champion = playoffRows[0]
+      ? season.teams.find(
+          (team) =>
+            numeric(team.team_id) ===
+            numeric(playoffRows[0].winner_team_id),
+        )
+      : null;
+
+    seasonCards.push({
+      season: season.season,
+      leagueName: season.leagueName,
+      completedPeriods: getCompletedWeeksForSeason(season, "regular").length,
+      pfLeader: pfLeader?.teamName || "—",
+      pfTotal: pfLeader?.pointsFor || 0,
+      highScoreTeam: seasonHigh?.team_name || "—",
+      highScore: numeric(seasonHigh?.points_for),
+      champion: champion?.team_name || "In progress",
+      averageScore: average(
+        scoringRows.map((row) => numeric(row.points_for)),
+      ),
+    });
+
+    completedRows.forEach((row) => {
+      totalTeamWeeks += 1;
+      totalPoints += numeric(row.points_for);
+      if (
+        !highestScore ||
+        numeric(row.points_for) > numeric(highestScore.points_for)
+      ) {
+        highestScore = row;
+      }
+      const originalTeamId = numeric(row.team_id);
+      const seasonTeam = season.teams.find(
+        (team) => numeric(team.team_id) === originalTeamId,
+      );
+      const franchiseKey =
+        row.franchise_id ||
+        seasonTeam?.franchise_id ||
+        seasonTeam?.owner_id ||
+        `team-${originalTeamId}`;
+      if (!franchises.has(franchiseKey)) {
+        franchises.set(franchiseKey, {
+          franchiseKey,
+          teamId:
+            state.lifetimeOriginalToSynthetic.get(
+              `${season.season}-${originalTeamId}`,
+            ) || 0,
+          teamName: "",
+          latestSeason: 0,
+          seasons: new Set(),
+          games: 0,
+          wins: 0,
+          losses: 0,
+          ties: 0,
+          pointsFor: 0,
+          pointsAgainst: 0,
+          bestWeek: 0,
+          bestWeekSeason: 0,
+          bestWeekNumber: 0,
+        });
+      }
+      const franchise = franchises.get(franchiseKey);
+      franchise.teamId =
+        state.lifetimeOriginalToSynthetic.get(
+          `${season.season}-${originalTeamId}`,
+        ) || franchise.teamId;
+      franchise.teamName = row.team_name || franchise.teamName;
+      franchise.latestSeason = Math.max(
+        franchise.latestSeason,
+        season.season,
+      );
+      franchise.seasons.add(season.season);
+      franchise.games += 1;
+      franchise.pointsFor += numeric(row.points_for);
+      franchise.pointsAgainst += numeric(row.points_against);
+      if (row.result === "W") franchise.wins += 1;
+      else if (row.result === "L") franchise.losses += 1;
+      else if (row.result === "TIE") franchise.ties += 1;
+      if (numeric(row.points_for) > franchise.bestWeek) {
+        franchise.bestWeek = numeric(row.points_for);
+        franchise.bestWeekSeason = season.season;
+        franchise.bestWeekNumber = numeric(row.matchup_period);
+      }
+    });
+  });
+
+  const franchiseRows = [...franchises.values()]
+    .map((row) => ({
+      ...row,
+      seasons: row.seasons.size,
+      pointsFor: round(row.pointsFor),
+      pointsAgainst: round(row.pointsAgainst),
+      pfPerGame: round(row.pointsFor / Math.max(row.games, 1)),
+      winPercentage: round(
+        ((row.wins + row.ties * 0.5) / Math.max(row.games, 1)) * 100,
+      ),
+      bestWeek: round(row.bestWeek),
+    }))
+    .sort(
+      (a, b) =>
+        b.pointsFor - a.pointsFor || a.teamName.localeCompare(b.teamName),
+    );
+  return {
+    franchiseRows,
+    seasonCards: seasonCards.sort((a, b) => b.season - a.season),
+    highestScore,
+    totalTeamWeeks,
+    averageScore: totalTeamWeeks ? round(totalPoints / totalTeamWeeks) : 0,
+    totalMatchups: Math.round(totalTeamWeeks / 2),
+  };
+}
+
+function getCompletedWeeksForSeason(season, scope = "all") {
+  return [
+    ...new Set(
+      season.matchups
+        .filter(
+          (row) =>
+            row.is_complete &&
+            !row.is_bye &&
+            (scope === "all" || row.phase === scope),
+        )
+        .map((row) => numeric(row.matchup_period)),
+    ),
+  ];
+}
+
+function getTeamName(season, teamId) {
+  return (
+    season.teams.find((team) => numeric(team.team_id) === numeric(teamId))
+      ?.team_name || `Team ${teamId}`
+  );
+}
+
+function logoPath(teamId, season = state.season) {
+  const lifetimeTarget =
+    season === "lifetime"
+      ? state.lifetimeLogoTargets.get(numeric(teamId))
+      : null;
+  if (lifetimeTarget) {
+    return (
+      state.logos.logos?.[
+        `${lifetimeTarget.season}-${lifetimeTarget.teamId}`
+      ] || ""
+    );
+  }
+  if (state.logos.logos?.[`${season}-${teamId}`]) {
+    return state.logos.logos[`${season}-${teamId}`];
+  }
+  return (
+    state.dashboard.seasons
+      .map((item) => item.season)
+      .sort((a, b) => b - a)
+      .map((year) => state.logos.logos?.[`${year}-${teamId}`])
+      .find(Boolean) || ""
+  );
 }
 
 function initials(name) {
@@ -337,8 +1065,8 @@ function initials(name) {
     .toUpperCase();
 }
 
-function avatar(teamId, teamName, small = false) {
-  const path = logoPath(teamId);
+function avatar(teamId, teamName, small = false, season = state.season) {
+  const path = logoPath(teamId, season);
   if (!path) {
     return `<span class="${small ? "award-avatar--small" : "award-avatar"} avatar-fallback">${escapeHtml(initials(teamName))}</span>`;
   }
@@ -371,14 +1099,20 @@ function funnyWinnerTitle(entry) {
   return "Accepted the Opponent's Voluntary Surrender";
 }
 
-function renderSeasonAwards(awards, seasonSummaries) {
+function renderSeasonAwards(
+  awards,
+  seasonSummaries,
+  managementAwards,
+) {
   const scheduleLuckiest = seasonSummaries
     .slice()
     .sort((a, b) => b.luckWins - a.luckWins || b.allPlayPercentage - a.allPlayPercentage)[0];
+  const awardScope =
+    state.season === "lifetime" ? "Lifetime" : "Whole-season";
   const cards = [
     {
       type: "loser",
-      label: "Whole-season biggest loser",
+      label: `${awardScope} biggest loser`,
       entry: awards.seasonLoser,
       metric: awards.seasonLoser && `${number.format(awards.seasonLoser.agonyScore)}`,
       unit: "agony points",
@@ -388,7 +1122,7 @@ function renderSeasonAwards(awards, seasonSummaries) {
     },
     {
       type: "winner",
-      label: "Whole-season biggest winner",
+      label: `${awardScope} biggest winner`,
       entry: awards.seasonWinner,
       metric: awards.seasonWinner && `${number.format(awards.seasonWinner.triumphScore)}`,
       unit: "triumph points",
@@ -398,7 +1132,7 @@ function renderSeasonAwards(awards, seasonSummaries) {
     },
     {
       type: "luck",
-      label: "Luckiest schedule",
+      label: `${awardScope} luckiest schedule`,
       entry: scheduleLuckiest && {
         teamId: scheduleLuckiest.teamId,
         teamName: scheduleLuckiest.teamName,
@@ -411,7 +1145,7 @@ function renderSeasonAwards(awards, seasonSummaries) {
     },
     {
       type: "escape",
-      label: "Whole-season escape artist",
+      label: `${awardScope} escape artist`,
       entry: awards.seasonEscape,
       metric: awards.seasonEscape && signed(awards.seasonEscape.projectionSwing),
       unit: "projection swing",
@@ -419,10 +1153,81 @@ function renderSeasonAwards(awards, seasonSummaries) {
       details: awards.seasonEscape &&
         `${awards.seasonEscape.count} wins · actual margin beat pregame projection`,
     },
+    {
+      type: "draft",
+      label: `${awardScope} best drafter`,
+      entry: managementAwards.bestDrafter,
+      metric:
+        managementAwards.bestDrafter &&
+        number.format(managementAwards.bestDrafter.pointsPerPick),
+      unit: "drafted starter PF / pick",
+      headline: "Turned the Draft Board Into a Cheat Code",
+      details:
+        managementAwards.bestDrafter &&
+        `${number.format(managementAwards.bestDrafter.points)} PF · ${managementAwards.bestDrafter.picks} picks · top: ${managementAwards.bestDrafter.topPlayer || "—"}`,
+      unavailable: "No draft-player scoring joins are available.",
+    },
+    {
+      type: "manager",
+      label: `${awardScope} lineup savant`,
+      entry: managementAwards.lineupSavant,
+      metric:
+        managementAwards.lineupSavant &&
+        `${percent.format(managementAwards.lineupSavant.startEfficiency)}%`,
+      unit: "available roster points started",
+      headline: "Left the Bench With Nothing to Complain About",
+      details:
+        managementAwards.lineupSavant &&
+        `${number.format(managementAwards.lineupSavant.starterActual)} starter PF · ${number.format(managementAwards.lineupSavant.benchActual)} bench PF`,
+      unavailable: "No lineup snapshots are available.",
+    },
+    {
+      type: "waiver",
+      label:
+        state.season === "lifetime"
+          ? "Available-history waiver wizard · 2026"
+          : `${awardScope} waiver wizard`,
+      entry: managementAwards.waiverWizard,
+      metric:
+        managementAwards.waiverWizard &&
+        number.format(managementAwards.waiverWizard.points),
+      unit: "starter PF from additions",
+      headline: "Turned the Free-Agent Wire Into Lunch Money",
+      details:
+        managementAwards.waiverWizard &&
+        `${managementAwards.waiverWizard.players} productive additions with completed starts${state.season === "lifetime" ? " · ESPN returned 2026 acquisition history only" : ""}`,
+      unavailable:
+        "ESPN did not return executed acquisition history for this window.",
+    },
+    {
+      type: "trade",
+      label: `${awardScope} best trader`,
+      entry: managementAwards.bestTrader,
+      metric:
+        managementAwards.bestTrader &&
+        number.format(managementAwards.bestTrader.points),
+      unit: "post-trade starter PF",
+      headline: "The Trade Desk Actually Answered the Phone",
+      details:
+        managementAwards.bestTrader &&
+        `${managementAwards.bestTrader.players} incoming players produced after completion`,
+      unavailable:
+        "No completed trades are present in the ESPN transaction history.",
+    },
   ];
   elements.seasonAwards.innerHTML = cards
     .map((card) => {
-      if (!card.entry) return "";
+      if (!card.entry) {
+        return `
+          <article class="award-card award-card--${card.type} award-card--unavailable">
+            <span class="award-card__label">${escapeHtml(card.label)}</span>
+            <div class="award-card__headline">${escapeHtml(card.headline)}</div>
+            <span class="award-card__metric">N/A</span>
+            <span class="muted">verification required</span>
+            <p class="award-card__details">${escapeHtml(card.unavailable || "Not enough verified data.")}</p>
+          </article>
+        `;
+      }
       return `
         <article class="award-card award-card--${card.type}">
           <span class="award-card__label">${escapeHtml(card.label)}</span>
@@ -448,9 +1253,9 @@ function renderWeeklyAwards(awards) {
     .slice()
     .reverse()
     .map(
-      ({ week, loser, winner, escape }) => `
+      ({ season, week, loser, winner, escape }) => `
         <article class="weekly-award">
-          <div class="weekly-award__week">Week ${week}</div>
+          <div class="weekly-award__week">${state.season === "lifetime" ? `${season} · ` : ""}Week ${week}</div>
           ${loser ? `
             <div class="weekly-award__row">
               ${avatar(loser.teamId, loser.teamName, true)}
@@ -487,12 +1292,16 @@ function renderWeeklyAwards(awards) {
 function renderAwards(rows, seasonRows, seasonSummaries) {
   const weeklyAwards = computeAwards(rows);
   const seasonAwards = computeAwards(seasonRows);
-  renderSeasonAwards(seasonAwards, seasonSummaries);
+  renderSeasonAwards(
+    seasonAwards,
+    seasonSummaries,
+    computeManagementAwards(seasonRows),
+  );
   renderWeeklyAwards(weeklyAwards);
 }
 
 function renderControls(season) {
-  const seasonOptions = state.dashboard.seasons
+  const historicalOptions = state.dashboard.seasons
     .slice()
     .sort((a, b) => b.season - a.season)
     .map(
@@ -500,6 +1309,10 @@ function renderControls(season) {
         `<option value="${item.season}" ${item.season === state.season ? "selected" : ""}>${item.season}</option>`,
     )
     .join("");
+  const seasonOptions = `
+    <option value="lifetime" ${state.season === "lifetime" ? "selected" : ""}>Lifetime · 2022–${Math.max(...state.dashboard.seasons.map((item) => item.season))}</option>
+    ${historicalOptions}
+  `;
   elements.season.innerHTML = seasonOptions;
   elements.scope.value = state.scope;
 
@@ -524,6 +1337,11 @@ function renderKpis(season, rows) {
   const uniqueWeeks = [
     ...new Set(rows.map((row) => numeric(row.matchup_period))),
   ].sort((a, b) => a - b);
+  const completedContexts = [
+    ...new Set(
+      rows.map((row) => `${row.season}-${row.matchup_period}`),
+    ),
+  ];
   const games = rows.length / 2;
   const meanScore = rows.length
     ? rows.reduce((total, row) => total + numeric(row.points_for), 0) / rows.length
@@ -532,15 +1350,21 @@ function renderKpis(season, rows) {
     (a, b) => numeric(b.points_for) - numeric(a.points_for),
   )[0];
   const lastComplete = uniqueWeeks.at(-1) || "—";
+  const windowLabel =
+    state.season === "lifetime"
+      ? `All seasons · Weeks ${state.startWeek}–${state.endWeek}`
+      : `Weeks ${state.startWeek}–${state.endWeek}`;
   const cards = [
     ["League", season.leagueName, `${season.teamCount} teams`],
-    ["Analysis window", `Weeks ${state.startWeek}–${state.endWeek}`, `${uniqueWeeks.length} completed weeks`],
+    ["Analysis window", windowLabel, `${completedContexts.length} completed season-weeks`],
     ["Completed matchups", String(Math.max(0, games)), `${rows.length} team performances`],
     ["Average team score", number.format(meanScore), "Per completed matchup"],
     [
       "Highest weekly score",
       highest ? number.format(numeric(highest.points_for)) : "—",
-      highest ? `${highest.team_name} · Week ${highest.matchup_period}` : "No completed rows",
+      highest
+        ? `${highest.team_name} · ${state.season === "lifetime" ? `${highest.season} ` : ""}Week ${highest.matchup_period}`
+        : "No completed rows",
     ],
   ];
   elements.kpis.innerHTML = cards
@@ -554,8 +1378,11 @@ function renderKpis(season, rows) {
       `,
     )
     .join("");
-  elements.barTitle.textContent = `PF and PA · Weeks ${state.startWeek}–${state.endWeek}`;
-  elements.tableNote.textContent = `Click a row to switch the team detail. Last completed selected week: ${lastComplete}.`;
+  elements.barTitle.textContent =
+    state.season === "lifetime"
+      ? `Lifetime PF and PA · Weeks ${state.startWeek}–${state.endWeek}`
+      : `PF and PA · Weeks ${state.startWeek}–${state.endWeek}`;
+  elements.tableNote.textContent = `Click a row to open Team Lab. Last completed selected week: ${lastComplete}.`;
 }
 
 function renderSummaryTable() {
@@ -563,21 +1390,23 @@ function renderSummaryTable() {
     .map(
       (row) => `
         <tr data-team-id="${row.teamId}" tabindex="0">
-          <td><span class="rank-pill">${row.pfRank}</span></td>
+          <td><span class="rank-pill">${row.powerRank}</span></td>
           <td>
             <span class="team-cell">
               <strong>${escapeHtml(row.teamName)}</strong>
-              <small>${escapeHtml(row.ownerName || `PA rank ${row.paRank}`)}</small>
+              <small>${escapeHtml(row.ownerName || `PF #${row.pfRank} · PA #${row.paRank}`)}</small>
             </span>
           </td>
           <td>${row.wins}-${row.losses}-${row.ties}</td>
-          <td><strong>${number.format(row.pointsFor)}</strong></td>
-          <td>${number.format(row.pfPerGame)}</td>
-          <td>${number.format(row.pointsAgainst)}</td>
+          <td><strong>${number.format(row.pfPerGame)}</strong></td>
           <td>${number.format(row.paPerGame)}</td>
-          <td class="${row.differential >= 0 ? "positive" : "negative"}">${signed(row.differential)}</td>
+          <td class="${row.differentialPerGame >= 0 ? "positive" : "negative"}">${signed(row.differentialPerGame)}</td>
           <td>${percent.format(row.allPlayPercentage)}%</td>
           <td class="${row.luckWins >= 0 ? "positive" : "negative"}">${signed(row.luckWins)}</td>
+          <td>${percent.format(row.consistency)}%</td>
+          <td class="${row.strengthOfSchedule > 0 ? "negative" : "positive"}">${signed(row.strengthOfSchedule)}</td>
+          <td class="${row.projectionDeltaPerGame >= 0 ? "positive" : "negative"}">${signed(row.projectionDeltaPerGame)}</td>
+          <td><strong>${number.format(row.powerScore)}</strong></td>
         </tr>
       `,
     )
@@ -779,7 +1608,7 @@ function renderScatterChart() {
         `${row.teamName}: PF ${number.format(row.pointsFor)}, PA ${number.format(row.pointsAgainst)}`,
       ),
     );
-    circle.addEventListener("click", () => selectTeam(row.teamId));
+    circle.addEventListener("click", () => selectTeam(row.teamId, true));
     elements.scatterChart.append(
       circle,
       svgElement(
@@ -801,7 +1630,11 @@ function renderScatterChart() {
 function renderTrendChart(season) {
   const teamRows = getRowsInWindow(season)
     .filter((row) => numeric(row.team_id) === state.teamId)
-    .sort((a, b) => numeric(a.matchup_period) - numeric(b.matchup_period));
+    .sort(
+      (a, b) =>
+        numeric(a.season) - numeric(b.season) ||
+        numeric(a.matchup_period) - numeric(b.matchup_period),
+    );
   const rows = getRowsInWindow(season);
   const width = 640;
   const height = 360;
@@ -810,12 +1643,13 @@ function renderTrendChart(season) {
   if (!teamRows.length) return;
   const averageByWeek = new Map();
   rows.forEach((row) => {
-    const week = numeric(row.matchup_period);
+    const week = `${row.season}-${row.matchup_period}`;
     if (!averageByWeek.has(week)) averageByWeek.set(week, []);
     averageByWeek.get(week).push(numeric(row.points_for));
   });
   const weeklyAverage = teamRows.map((row) => {
-    const values = averageByWeek.get(numeric(row.matchup_period)) || [];
+    const values =
+      averageByWeek.get(`${row.season}-${row.matchup_period}`) || [];
     return values.reduce((total, value) => total + value, 0) / Math.max(values.length, 1);
   });
   const maxY = Math.max(
@@ -885,20 +1719,37 @@ function renderTrendChart(season) {
           "font-size": 11,
           "text-anchor": "middle",
         },
-        `W${row.matchup_period}`,
+        state.season === "lifetime"
+          ? `${String(row.season).slice(-2)}W${row.matchup_period}`
+          : `W${row.matchup_period}`,
       ),
     );
   });
 }
 
 function renderPlayers() {
+  const selectedTeamKeys =
+    state.season === "lifetime"
+      ? new Set(
+          getRowsInWindow(getSeason())
+            .filter((row) => numeric(row.team_id) === state.teamId)
+            .map(
+              (row) =>
+                `${row.season}-${row.matchup_period}-${row.original_team_id}`,
+            ),
+        )
+      : null;
   const selected = state.lineups.filter(
     (row) =>
-      numeric(row.season) === state.season &&
-      numeric(row.team_id) === state.teamId &&
       numeric(row.matchup_period) >= state.startWeek &&
       numeric(row.matchup_period) <= state.endWeek &&
-      numeric(row.is_starter) === 1,
+      numeric(row.is_starter) === 1 &&
+      (state.season === "lifetime"
+        ? selectedTeamKeys.has(
+            `${row.season}-${row.matchup_period}-${row.team_id}`,
+          )
+        : numeric(row.season) === state.season &&
+          numeric(row.team_id) === state.teamId),
   );
   const players = new Map();
   selected.forEach((row) => {
@@ -944,6 +1795,245 @@ function renderPlayers() {
     : '<p class="panel-note">No completed starter rows in this window.</p>';
 }
 
+function renderTeamAnalytics(season) {
+  const summary = state.summaries.find(
+    (row) => row.teamId === state.teamId,
+  );
+  if (!summary) {
+    elements.teamProfile.innerHTML = "";
+    elements.teamMetrics.innerHTML = "";
+    elements.lineupMetrics.innerHTML = "";
+    return;
+  }
+  elements.teamProfile.innerHTML = `
+    ${avatar(summary.teamId, summary.teamName, false, state.season)}
+    <div class="team-toolbar__copy">
+      <p class="eyebrow">POWER #${summary.powerRank} · PF #${summary.pfRank} · PA #${summary.paRank}</p>
+      <h2>${escapeHtml(summary.teamName)}</h2>
+      <p>${summary.wins}-${summary.losses}-${summary.ties} · ${percent.format(summary.winPercentage)}% actual wins · ${number.format(summary.powerScore)} power score</p>
+    </div>
+  `;
+  const metrics = [
+    {
+      label: "Points for / game",
+      value: number.format(summary.pfPerGame),
+      detail: `${number.format(summary.pointsFor)} total`,
+    },
+    {
+      label: "Floor → ceiling",
+      value: `${number.format(summary.floor)} → ${number.format(summary.ceiling)}`,
+      detail: `${number.format(summary.volatility)} weekly standard deviation`,
+    },
+    {
+      label: "Consistency",
+      value: `${percent.format(summary.consistency)}%`,
+      detail: summary.consistency >= 80 ? "Steady weekly output" : "High-volatility profile",
+    },
+    {
+      label: "Strength of schedule",
+      value: signed(summary.strengthOfSchedule),
+      detail:
+        summary.strengthOfSchedule >= 0
+          ? "Harder than league average"
+          : "Easier than league average",
+    },
+    {
+      label: "Projection accuracy",
+      value: `${percent.format(summary.projectionAccuracy)}%`,
+      detail: `${signed(summary.projectionDeltaPerGame)} PF/G vs. projection`,
+    },
+    {
+      label: "Close games",
+      value: `${summary.closeWins}-${summary.closeLosses}`,
+      detail: "Wins-losses within 10 points",
+    },
+  ];
+  elements.teamMetrics.innerHTML = metrics
+    .map(
+      (metric) => `
+        <article class="team-metric">
+          <span class="team-metric__label">${escapeHtml(metric.label)}</span>
+          <strong class="team-metric__value">${escapeHtml(metric.value)}</strong>
+          <span class="team-metric__detail">${escapeHtml(metric.detail)}</span>
+        </article>
+      `,
+    )
+    .join("");
+
+  const lineup = state.lineupSummaries.get(state.teamId);
+  if (!lineup) {
+    elements.lineupMetrics.innerHTML =
+      '<p class="panel-note">No roster rows are available in this window.</p>';
+    return;
+  }
+  const lineupMetrics = [
+    ["Starter points", number.format(lineup.starterActual), `${number.format(lineup.starterPointsPerWeek)} per week`],
+    ["Starter projection", number.format(lineup.starterProjected), signed(lineup.starterActual - lineup.starterProjected)],
+    ["Bench points", number.format(lineup.benchActual), `${number.format(lineup.benchPointsPerWeek)} per week`],
+    ["Start efficiency", `${percent.format(lineup.startEfficiency)}%`, "Starter share of roster points"],
+    ["Lineup projection accuracy", `${percent.format(lineup.projectionAccuracy)}%`, `${lineup.weekCount} completed matchups`],
+  ];
+  elements.lineupMetrics.innerHTML = lineupMetrics
+    .map(
+      ([label, value, detail]) => `
+        <article class="lineup-metric">
+          <span>${escapeHtml(label)}</span>
+          <strong>${escapeHtml(value)}</strong>
+          <span>${escapeHtml(detail)}</span>
+        </article>
+      `,
+    )
+    .join("");
+}
+
+function renderHeadToHead() {
+  const season = getSeason();
+  const selectedRows = getRowsInWindow(season).filter(
+    (row) => numeric(row.team_id) === state.teamId,
+  );
+  const opponents = new Map();
+  selectedRows.forEach((row) => {
+    const opponentId = numeric(row.opponent_id);
+    if (!opponentId) return;
+    if (!opponents.has(opponentId)) {
+      opponents.set(opponentId, {
+        teamId: opponentId,
+        teamName: row.opponent_name,
+        wins: 0,
+        losses: 0,
+        ties: 0,
+        pointsFor: 0,
+        pointsAgainst: 0,
+        margin: 0,
+        closeWins: 0,
+        closeLosses: 0,
+      });
+    }
+    const record = opponents.get(opponentId);
+    const pointsFor = numeric(row.points_for);
+    const pointsAgainst = numeric(row.points_against);
+    const margin = pointsFor - pointsAgainst;
+    record.pointsFor += pointsFor;
+    record.pointsAgainst += pointsAgainst;
+    record.margin += margin;
+    if (row.result === "W") record.wins += 1;
+    else if (row.result === "L") record.losses += 1;
+    else if (row.result === "TIE") record.ties += 1;
+    if (Math.abs(margin) <= 10) {
+      if (row.result === "W") record.closeWins += 1;
+      else if (row.result === "L") record.closeLosses += 1;
+    }
+  });
+  elements.h2hHead.innerHTML = `
+    <tr>
+      <th>Opponent</th>
+      <th>Games</th>
+      <th>Record</th>
+      <th>PF</th>
+      <th>PA</th>
+      <th>Total diff</th>
+      <th>Close games</th>
+    </tr>
+  `;
+  elements.h2hBody.innerHTML = [...opponents.values()]
+    .sort(
+      (a, b) =>
+        b.wins - b.losses - (a.wins - a.losses) ||
+        b.margin - a.margin ||
+        a.teamName.localeCompare(b.teamName),
+    )
+    .map((record) => {
+      const games = record.wins + record.losses + record.ties;
+      return `
+        <tr>
+          <td>
+            <span class="h2h-opponent">
+              ${avatar(record.teamId, record.teamName, true)}
+              ${escapeHtml(record.teamName)}
+            </span>
+          </td>
+          <td>${games}</td>
+          <td><span class="h2h-score">${record.wins}-${record.losses}-${record.ties}</span></td>
+          <td>${number.format(record.pointsFor)}</td>
+          <td>${number.format(record.pointsAgainst)}</td>
+          <td class="${record.margin >= 0 ? "positive" : "negative"}">${signed(record.margin)}</td>
+          <td>${record.closeWins}-${record.closeLosses}</td>
+        </tr>
+      `;
+    })
+    .join("");
+  if (!opponents.size) {
+    elements.h2hBody.innerHTML =
+      '<tr><td colspan="7">No completed head-to-head matchups in this window.</td></tr>';
+  }
+}
+
+function renderHistory() {
+  const history = computeHistory();
+  const cards = [
+    ["Seasons", String(state.dashboard.seasons.length), "Available league history"],
+    ["Completed matchups", String(history.totalMatchups), "Regular season and playoffs"],
+    ["All-time average", number.format(history.averageScore), "Per team performance"],
+    [
+      "Highest weekly score",
+      history.highestScore
+        ? number.format(numeric(history.highestScore.points_for))
+        : "—",
+      history.highestScore
+        ? `${history.highestScore.team_name} · ${history.highestScore.season} W${history.highestScore.matchup_period}`
+        : "No completed games",
+    ],
+  ];
+  elements.historyKpis.innerHTML = cards
+    .map(
+      ([label, value, detail]) => `
+        <article class="kpi">
+          <span class="kpi__label">${escapeHtml(label)}</span>
+          <strong class="kpi__value">${escapeHtml(value)}</strong>
+          <span class="kpi__detail">${escapeHtml(detail)}</span>
+        </article>
+      `,
+    )
+    .join("");
+  elements.historyBody.innerHTML = history.franchiseRows
+    .map(
+      (row, index) => `
+        <tr data-team-id="${row.teamId}">
+          <td><span class="rank-pill">${index + 1}</span></td>
+          <td>
+            <span class="team-cell">
+              <strong>${escapeHtml(row.teamName)}</strong>
+              <small>${escapeHtml(`Latest: ${row.latestSeason}`)}</small>
+            </span>
+          </td>
+          <td>${row.seasons}</td>
+          <td>${row.wins}-${row.losses}-${row.ties}</td>
+          <td>${number.format(row.pointsFor)}</td>
+          <td>${number.format(row.pointsAgainst)}</td>
+          <td><strong>${number.format(row.pfPerGame)}</strong></td>
+          <td>${percent.format(row.winPercentage)}%</td>
+          <td>${number.format(row.bestWeek)} <small class="muted">(${row.bestWeekSeason} W${row.bestWeekNumber})</small></td>
+        </tr>
+      `,
+    )
+    .join("");
+  elements.seasonHistoryList.innerHTML = history.seasonCards
+    .map(
+      (season) => `
+        <article class="season-card">
+          <div class="season-card__year">${season.season}</div>
+          <div class="season-card__name">${escapeHtml(season.leagueName)}</div>
+          <div class="season-card__stat"><span>Champion</span><strong>${escapeHtml(season.champion)}</strong></div>
+          <div class="season-card__stat"><span>PF leader</span><strong>${escapeHtml(season.pfLeader)} · ${number.format(season.pfTotal)}</strong></div>
+          <div class="season-card__stat"><span>Top week</span><strong>${escapeHtml(season.highScoreTeam)} · ${number.format(season.highScore)}</strong></div>
+          <div class="season-card__stat"><span>League average</span><strong>${number.format(season.averageScore)}</strong></div>
+          <div class="season-card__stat"><span>Completed regular weeks</span><strong>${season.completedPeriods}</strong></div>
+        </article>
+      `,
+    )
+    .join("");
+}
+
 function renderMatchups(season) {
   const matchups = season.matchups
     .filter(
@@ -956,6 +2046,7 @@ function renderMatchups(season) {
     )
     .sort(
       (a, b) =>
+        numeric(b.season) - numeric(a.season) ||
         numeric(b.matchup_period) - numeric(a.matchup_period) ||
         numeric(a.matchup_id) - numeric(b.matchup_id),
     );
@@ -964,7 +2055,7 @@ function renderMatchups(season) {
       (row) => `
         <article class="matchup-card">
           <div class="matchup-card__week">
-            Week ${row.matchup_period} · ${row.phase === "regular" ? "Regular season" : escapeHtml(row.playoff_tier)}
+            ${state.season === "lifetime" ? `${row.season} · ` : ""}Week ${row.matchup_period} · ${row.phase === "regular" ? "Regular season" : escapeHtml(row.playoff_tier)}
           </div>
           <div class="matchup-team ${row.winner === "HOME" ? "matchup-team--winner" : ""}">
             <strong>${escapeHtml(row.home_team)}</strong>
@@ -981,17 +2072,42 @@ function renderMatchups(season) {
     .join("");
 }
 
-function selectTeam(teamId) {
+function selectTeam(teamId, openTeamTab = false) {
   state.teamId = numeric(teamId);
   elements.team.value = String(state.teamId);
   renderDetail();
+  if (openTeamTab) setActiveTab("teams");
 }
 
 function renderDetail() {
   const season = getSeason();
   renderTrendChart(season);
   renderPlayers();
+  renderTeamAnalytics(season);
+  renderHeadToHead();
   renderScatterChart();
+}
+
+function setActiveTab(tab, updateHash = true) {
+  const target = elements.tabs.some(
+    (button) => button.dataset.tabTarget === tab,
+  )
+    ? tab
+    : "overview";
+  state.activeTab = target;
+  elements.tabs.forEach((button) => {
+    button.setAttribute(
+      "aria-selected",
+      String(button.dataset.tabTarget === target),
+    );
+    button.tabIndex = button.dataset.tabTarget === target ? 0 : -1;
+  });
+  elements.tabPanels.forEach((panel) => {
+    panel.hidden = panel.dataset.tabPanel !== target;
+  });
+  if (updateHash) {
+    window.history.replaceState(null, "", `#${target}`);
+  }
 }
 
 function normalizeWindow() {
@@ -1016,6 +2132,7 @@ function render() {
     (row) => row.is_complete && !row.is_bye && inScope(row),
   );
   state.summaries = computeSummaries(season, rows);
+  state.lineupSummaries = computeLineupSummaries(rows);
   renderAwards(rows, seasonRows, computeSummaries(season, seasonRows));
   renderKpis(season, rows);
   renderSummaryTable();
@@ -1023,7 +2140,10 @@ function render() {
   renderScatterChart();
   renderTrendChart(season);
   renderPlayers();
+  renderTeamAnalytics(season);
+  renderHeadToHead();
   renderMatchups(season);
+  renderHistory();
 }
 
 function exportSummary() {
@@ -1031,6 +2151,7 @@ function exportSummary() {
     "season",
     "start_week",
     "end_week",
+    "power_rank",
     "pf_rank",
     "pa_rank",
     "team",
@@ -1046,11 +2167,17 @@ function exportSummary() {
     "expected_wins",
     "all_play_percentage",
     "luck_wins",
+    "consistency",
+    "strength_of_schedule",
+    "projection_delta_per_game",
+    "projection_accuracy",
+    "power_score",
   ];
   const rows = state.summaries.map((row) => [
     state.season,
     state.startWeek,
     state.endWeek,
+    row.powerRank,
     row.pfRank,
     row.paRank,
     row.teamName,
@@ -1066,6 +2193,11 @@ function exportSummary() {
     row.expectedWins,
     row.allPlayPercentage,
     row.luckWins,
+    row.consistency,
+    row.strengthOfSchedule,
+    row.projectionDeltaPerGame,
+    row.projectionAccuracy,
+    row.powerScore,
   ]);
   const csvValue = [headers, ...rows]
     .map((values) =>
@@ -1083,25 +2215,38 @@ function exportSummary() {
 
 async function init() {
   try {
-    const [dashboardResponse, lineupsResponse, logosResponse] = await Promise.all([
+    const [
+      dashboardResponse,
+      lineupsResponse,
+      logosResponse,
+      managementResponse,
+    ] = await Promise.all([
       fetch("../data/processed/dashboard.json"),
       fetch("../data/processed/lineups.json"),
       fetch("../data/processed/team_logos.json"),
+      fetch("../data/processed/management.json"),
     ]);
-    if (!dashboardResponse.ok || !lineupsResponse.ok || !logosResponse.ok) {
+    if (
+      !dashboardResponse.ok ||
+      !lineupsResponse.ok ||
+      !logosResponse.ok ||
+      !managementResponse.ok
+    ) {
       throw new Error(
-        `Dashboard data failed to load (${dashboardResponse.status}/${lineupsResponse.status}/${logosResponse.status}). Run the data scripts and serve with serve_dashboard.py.`,
+        `Dashboard data failed to load (${dashboardResponse.status}/${lineupsResponse.status}/${logosResponse.status}/${managementResponse.status}). Run the data scripts and serve with serve_dashboard.py.`,
       );
     }
     state.dashboard = await dashboardResponse.json();
     const lineups = await lineupsResponse.json();
     state.lineups = lineups.playerWeeks || [];
     state.logos = await logosResponse.json();
+    state.management = await managementResponse.json();
+    state.lifetime = buildLifetimeSeason();
     const latestSeason = Math.max(...state.dashboard.seasons.map((item) => item.season));
     state.season = latestSeason;
     const season = getSeason();
     state.endWeek = season.completedRegularPeriod || getCompletedWeeks(season).at(-1) || 1;
-    state.startWeek = Math.min(4, state.endWeek);
+    state.startWeek = 1;
     state.teamId = numeric(
       season.teams.find((team) => team.team_name === "Mountaineer Mayhem")?.team_id ??
         season.teams[0]?.team_id,
@@ -1110,6 +2255,7 @@ async function init() {
       season.capturedAt || state.dashboard.generatedAt,
     ).toLocaleString()}`;
     render();
+    setActiveTab(window.location.hash.slice(1) || "overview", false);
   } catch (error) {
     elements.error.hidden = false;
     elements.error.textContent = error instanceof Error ? error.message : String(error);
@@ -1118,12 +2264,29 @@ async function init() {
 }
 
 elements.season.addEventListener("change", () => {
-  state.season = numeric(elements.season.value);
+  const previousSeason = state.season;
+  const previousTeamId = state.teamId;
+  state.season =
+    elements.season.value === "lifetime"
+      ? "lifetime"
+      : numeric(elements.season.value);
   const season = getSeason();
   const weeks = getCompletedWeeks(season);
-  state.startWeek = Math.min(4, weeks.at(-1) || 1);
+  state.startWeek = weeks[0] || 1;
   state.endWeek = weeks.at(-1) || 1;
-  state.teamId = numeric(season.teams[0]?.team_id);
+  if (state.season === "lifetime") {
+    state.teamId =
+      state.lifetimeOriginalToSynthetic.get(
+        `${previousSeason}-${previousTeamId}`,
+      ) || numeric(season.teams[0]?.team_id);
+  } else if (previousSeason === "lifetime") {
+    state.teamId =
+      state.lifetimeSyntheticToOriginal.get(
+        `${previousTeamId}-${state.season}`,
+      ) || numeric(season.teams[0]?.team_id);
+  } else {
+    state.teamId = numeric(season.teams[0]?.team_id);
+  }
   render();
 });
 elements.scope.addEventListener("change", () => {
@@ -1146,15 +2309,23 @@ elements.team.addEventListener("change", () => selectTeam(elements.team.value));
 elements.exportButton.addEventListener("click", exportSummary);
 elements.summaryBody.addEventListener("click", (event) => {
   const row = event.target.closest("[data-team-id]");
-  if (row) selectTeam(row.dataset.teamId);
+  if (row) selectTeam(row.dataset.teamId, true);
 });
 elements.summaryBody.addEventListener("keydown", (event) => {
   if (event.key !== "Enter" && event.key !== " ") return;
   const row = event.target.closest("[data-team-id]");
   if (row) {
     event.preventDefault();
-    selectTeam(row.dataset.teamId);
+    selectTeam(row.dataset.teamId, true);
   }
+});
+elements.tabs.forEach((button) => {
+  button.addEventListener("click", () => {
+    setActiveTab(button.dataset.tabTarget);
+  });
+});
+window.addEventListener("hashchange", () => {
+  setActiveTab(window.location.hash.slice(1), false);
 });
 
 init();

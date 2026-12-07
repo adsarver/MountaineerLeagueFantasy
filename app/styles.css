@@ -174,6 +174,62 @@ input:focus {
   font-size: 0.78rem;
 }
 
+.tab-nav {
+  display: flex;
+  gap: 0.35rem;
+  margin: 1rem 0 0;
+  padding: 0.35rem;
+  overflow-x: auto;
+  border: 1px solid rgba(147, 168, 193, 0.18);
+  border-radius: 14px;
+  background: rgba(12, 25, 43, 0.9);
+  scrollbar-width: thin;
+}
+
+.tab-nav button {
+  flex: 1 0 auto;
+  min-width: 118px;
+  padding: 0.72rem 0.95rem;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 850;
+  cursor: pointer;
+}
+
+.tab-nav button:hover {
+  background: rgba(85, 167, 255, 0.08);
+  color: var(--text);
+}
+
+.tab-nav button[aria-selected="true"] {
+  border-color: rgba(41, 196, 138, 0.38);
+  background: rgba(41, 196, 138, 0.12);
+  color: #9ce9c9;
+}
+
+.tab-panel {
+  animation: tab-in 180ms ease-out;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+@keyframes tab-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .kpis {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
@@ -217,6 +273,191 @@ input:focus {
   margin-top: 0.3rem;
   color: var(--muted);
   font-size: 0.78rem;
+}
+
+.team-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.team-toolbar__identity {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  min-width: 0;
+}
+
+.team-toolbar__identity img,
+.team-toolbar__identity .avatar-fallback {
+  width: 68px;
+  height: 68px;
+}
+
+.team-toolbar__copy {
+  min-width: 0;
+}
+
+.team-toolbar__copy h2 {
+  overflow: hidden;
+  font-size: clamp(1.25rem, 3vw, 1.8rem);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-toolbar__copy p {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.team-metrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.8rem;
+  margin: 0.9rem 0 1rem;
+}
+
+.team-metric {
+  min-width: 0;
+  padding: 0.9rem;
+  border: 1px solid rgba(147, 168, 193, 0.16);
+  border-radius: 13px;
+  background: var(--card);
+}
+
+.team-metric__label {
+  display: block;
+  color: var(--muted);
+  font-size: 0.66rem;
+  font-weight: 850;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.team-metric__value {
+  display: block;
+  margin-top: 0.35rem;
+  font-size: 1.35rem;
+  font-weight: 900;
+  letter-spacing: -0.025em;
+}
+
+.team-metric__detail {
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--muted);
+  font-size: 0.7rem;
+}
+
+.lineup-metrics {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.7rem;
+}
+
+.lineup-metric {
+  padding: 0.9rem;
+  border: 1px solid rgba(147, 168, 193, 0.13);
+  border-radius: 11px;
+  background: rgba(19, 37, 61, 0.62);
+}
+
+.lineup-metric span {
+  display: block;
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.lineup-metric strong {
+  display: block;
+  margin-top: 0.35rem;
+  font-size: 1.2rem;
+}
+
+.h2h-table th:not(:first-child),
+.h2h-table td:not(:first-child) {
+  text-align: center;
+}
+
+.h2h-opponent {
+  display: inline-flex;
+  max-width: 112px;
+  align-items: center;
+  gap: 0.35rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.h2h-score {
+  display: inline-grid;
+  min-width: 58px;
+  min-height: 38px;
+  place-items: center;
+  border-radius: 9px;
+  background: rgba(85, 167, 255, 0.1);
+  font-weight: 800;
+}
+
+.h2h-score small {
+  display: block;
+  font-size: 0.62rem;
+  font-weight: 650;
+}
+
+.history-kpis {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.season-history-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.7rem;
+}
+
+.season-card {
+  padding: 0.95rem;
+  border: 1px solid rgba(147, 168, 193, 0.14);
+  border-radius: 12px;
+  background: rgba(19, 37, 61, 0.6);
+}
+
+.season-card__year {
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.season-card__name {
+  margin: 0.4rem 0 0.8rem;
+  font-size: 1.05rem;
+  font-weight: 800;
+}
+
+.season-card__stat {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.32rem 0;
+  border-top: 1px solid rgba(147, 168, 193, 0.1);
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.season-card__stat strong {
+  max-width: 65%;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .award-showcase {
@@ -274,6 +515,27 @@ input:focus {
 
 .award-card--escape {
   --award-color: var(--purple);
+}
+
+.award-card--draft {
+  --award-color: #55a7ff;
+}
+
+.award-card--manager {
+  --award-color: #47d6c8;
+}
+
+.award-card--waiver {
+  --award-color: #c7e65a;
+}
+
+.award-card--trade {
+  --award-color: #d99cff;
+}
+
+.award-card--unavailable {
+  opacity: 0.74;
+  filter: saturate(0.45);
 }
 
 .award-card__label {
@@ -735,6 +997,14 @@ footer {
   .season-awards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .team-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .lineup-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 800px) {
@@ -756,6 +1026,16 @@ footer {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .team-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .team-metrics,
+  .lineup-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .methodology ul {
     grid-template-columns: 1fr;
   }
@@ -772,6 +1052,11 @@ footer {
   }
 
   .season-awards {
+    grid-template-columns: 1fr;
+  }
+
+  .team-metrics,
+  .lineup-metrics {
     grid-template-columns: 1fr;
   }
 
