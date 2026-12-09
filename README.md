@@ -1,10 +1,11 @@
-# Mountaineer Y4 Fantasy Insights
+# Fantasy League Insights
 
-Static, sanitized dashboard for fantasy league 1625854625.
+Static, sanitized dashboard for multiple ESPN fantasy leagues.
 
+- A top-level league switcher keeps every league inside one app.
 - A Lifetime season plus five views: Overview, Team Lab, Matchups, Awards, and League History.
 - Detailed power, consistency, schedule, projection, lineup, and head-to-head metrics.
-- Best Drafter, Lineup Savant, Waiver Wizard, and net-PF Best Trader awards.
+- Best Drafter, Lineup Savant, and Waiver Wizard awards.
 - Potentially offensive or sensitive team names are replaced with neutral aliases.
 - Owner names, ESPN member IDs, raw API responses, transaction details, and credentials are excluded.
 - Team PFPs remain available for recognition, including on renamed teams.

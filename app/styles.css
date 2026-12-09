@@ -71,6 +71,10 @@ h1 {
   letter-spacing: -0.055em;
 }
 
+h1 strong {
+  font: inherit;
+}
+
 h1 span {
   color: var(--pf);
 }
@@ -97,6 +101,23 @@ h2 {
   color: #9ce9c9;
   font-size: 0.82rem;
   font-weight: 700;
+}
+
+.hero__meta {
+  display: grid;
+  flex: 0 0 min(320px, 34vw);
+  gap: 0.8rem;
+  justify-items: stretch;
+}
+
+.league-picker {
+  color: var(--muted);
+}
+
+.league-picker select {
+  width: 100%;
+  border-color: rgba(85, 167, 255, 0.5);
+  background: rgba(16, 31, 52, 0.96);
 }
 
 main {
@@ -1139,6 +1160,11 @@ footer {
     align-items: flex-start;
     flex-direction: column;
     padding-top: 2.5rem;
+  }
+
+  .hero__meta {
+    width: 100%;
+    flex-basis: auto;
   }
 
   .dashboard-grid {

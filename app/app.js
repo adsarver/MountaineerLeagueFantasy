@@ -1,6 +1,8 @@
 "use strict";
 
 const state = {
+  leagueCatalog: [],
+  league: null,
   dashboard: null,
   lineups: [],
   management: { draftPicks: [], transactions: [], transactionItems: [] },
@@ -20,6 +22,9 @@ const state = {
 };
 
 const elements = {
+  league: document.querySelector("#league-select"),
+  leagueEyebrow: document.querySelector("#league-eyebrow"),
+  leagueName: document.querySelector("#league-name"),
   season: document.querySelector("#season-select"),
   scope: document.querySelector("#scope-select"),
   startWeek: document.querySelector("#start-week"),
@@ -252,7 +257,7 @@ function buildLifetimeSeason() {
   state.lifetimeOriginalToSynthetic = originalToSynthetic;
   return {
     season: "lifetime",
-    leagueName: "Mountaineer Y4 · Lifetime",
+    leagueName: `${state.dashboard.league.name} · Lifetime`,
     leagueId: state.dashboard.league.id,
     teamCount: syntheticTeams.length,
     regularPeriodCount: Math.max(
@@ -981,48 +986,11 @@ function computeManagementAwards(seasonRows) {
       (a, b) =>
         b.points - a.points || a.teamName.localeCompare(b.teamName),
     )[0];
-  const traded = new Map();
-  computeCompletedTradeRows({ respectWindow: false }).forEach((trade) => {
-    trade.teams.forEach((side) => {
-      const teamId = numeric(side.syntheticTeamId);
-      if (!traded.has(teamId)) {
-        traded.set(teamId, {
-          teamId,
-          teamName: side.name,
-          netPoints: 0,
-          receivedPoints: 0,
-          sentPoints: 0,
-          trades: 0,
-          playersReceived: 0,
-          playersSent: 0,
-        });
-      }
-      const summary = traded.get(teamId);
-      summary.netPoints = round(summary.netPoints + side.netPoints);
-      summary.receivedPoints = round(
-        summary.receivedPoints + side.receivedPoints,
-      );
-      summary.sentPoints = round(summary.sentPoints + side.sentPoints);
-      summary.trades += 1;
-      summary.playersReceived += side.receives.length;
-      summary.playersSent += side.sends.length;
-    });
-  });
-  const bestTrader = [...traded.values()]
-    .map((row) => ({
-      ...row,
-      netPoints: round(row.netPoints),
-    }))
-    .sort(
-      (a, b) =>
-        b.netPoints - a.netPoints || a.teamName.localeCompare(b.teamName),
-    )[0];
 
   return {
     bestDrafter: drafting,
     lineupSavant,
     waiverWizard,
-    bestTrader,
   };
 }
 
@@ -1644,21 +1612,6 @@ function renderSeasonAwards(
       unavailable:
         "ESPN did not return executed acquisition history for this window.",
     },
-    {
-      type: "trade",
-      label: `${awardScope} best trader`,
-      entry: managementAwards.bestTrader,
-      metric:
-        managementAwards.bestTrader &&
-        signed(managementAwards.bestTrader.netPoints),
-      unit: "net trade PF won",
-      headline: "The Trade Desk Actually Answered the Phone",
-      details:
-        managementAwards.bestTrader &&
-        `${signed(managementAwards.bestTrader.receivedPoints)} received − ${number.format(managementAwards.bestTrader.sentPoints)} sent across ${managementAwards.bestTrader.trades} ${managementAwards.bestTrader.trades === 1 ? "trade" : "trades"}`,
-      unavailable:
-        "No completed trades are present in the ESPN transaction history.",
-    },
   ];
   elements.seasonAwards.innerHTML = cards
     .map((card) => {
@@ -1746,6 +1699,15 @@ function renderAwards(rows, seasonRows, seasonSummaries) {
 }
 
 function renderControls(season) {
+  const availableSeasons = state.dashboard.seasons.map((item) =>
+    numeric(item.season),
+  );
+  const firstSeason = Math.min(...availableSeasons);
+  const latestSeason = Math.max(...availableSeasons);
+  const lifetimeRange =
+    firstSeason === latestSeason
+      ? String(latestSeason)
+      : `${firstSeason}–${latestSeason}`;
   const historicalOptions = state.dashboard.seasons
     .slice()
     .sort((a, b) => b.season - a.season)
@@ -1755,7 +1717,7 @@ function renderControls(season) {
     )
     .join("");
   const seasonOptions = `
-    <option value="lifetime" ${state.season === "lifetime" ? "selected" : ""}>Lifetime · 2022–${Math.max(...state.dashboard.seasons.map((item) => item.season))}</option>
+    <option value="lifetime" ${state.season === "lifetime" ? "selected" : ""}>Lifetime · ${lifetimeRange}</option>
     ${historicalOptions}
   `;
   elements.season.innerHTML = seasonOptions;
@@ -2560,7 +2522,9 @@ function setActiveTab(tab, updateHash = true) {
     panel.hidden = panel.dataset.tabPanel !== target;
   });
   if (updateHash) {
-    window.history.replaceState(null, "", `#${target}`);
+    const url = new URL(window.location.href);
+    url.hash = target;
+    window.history.replaceState(null, "", url);
   }
 }
 
@@ -2663,60 +2627,130 @@ function exportSummary() {
     .join("\n");
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([csvValue], { type: "text/csv;charset=utf-8" }));
-  link.download = `mountaineer-y4-${state.season}-weeks-${state.startWeek}-${state.endWeek}.csv`;
+  link.download = `${state.league?.slug || "fantasy-league"}-${state.season}-weeks-${state.startWeek}-${state.endWeek}.csv`;
   link.click();
   URL.revokeObjectURL(link.href);
 }
 
+function leagueDataUrl(league, filename) {
+  const relative = String(league.dataPath || ".").trim();
+  const directory =
+    relative === "." ? "../data/processed/" : `../data/processed/${relative}/`;
+  return `${directory}${filename}`;
+}
+
+async function loadLeague(slug, updateUrl = true) {
+  const league = state.leagueCatalog.find(
+    (entry) => String(entry.slug) === String(slug),
+  );
+  if (!league) {
+    throw new Error(`Fantasy league ${slug} is not configured.`);
+  }
+  elements.league.disabled = true;
+  elements.freshness.textContent = `Loading ${league.name}…`;
+  elements.error.hidden = true;
+  const responses = await Promise.all(
+    ["dashboard.json", "lineups.json", "team_logos.json", "management.json"].map(
+      (filename) => fetch(leagueDataUrl(league, filename)),
+    ),
+  );
+  if (responses.some((response) => !response.ok)) {
+    throw new Error(
+      `Dashboard data failed for ${league.name} (${responses
+        .map((response) => response.status)
+        .join("/")}). Run the data scripts and serve with serve_dashboard.py.`,
+    );
+  }
+  const [dashboard, lineups, logos, management] = await Promise.all(
+    responses.map((response) => response.json()),
+  );
+  state.league = league;
+  state.dashboard = dashboard;
+  state.lineups = lineups.playerWeeks || [];
+  state.logos = logos;
+  state.management = management;
+  state.lifetime = buildLifetimeSeason();
+  state.scope = "regular";
+  state.season = Math.max(
+    ...state.dashboard.seasons.map((item) => numeric(item.season)),
+  );
+  const season = getSeason();
+  state.endWeek =
+    season.completedRegularPeriod || getCompletedWeeks(season).at(-1) || 1;
+  state.startWeek = 1;
+  const preferredTeamId = numeric(league.defaultTeamId);
+  state.teamId = season.teams.some(
+    (team) => numeric(team.team_id) === preferredTeamId,
+  )
+    ? preferredTeamId
+    : numeric(season.teams[0]?.team_id);
+  elements.league.value = league.slug;
+  elements.scope.value = state.scope;
+  elements.leagueEyebrow.textContent =
+    `ESPN FANTASY FOOTBALL · LEAGUE ${state.dashboard.league.id}`;
+  elements.leagueName.textContent = state.dashboard.league.name;
+  document.title = `${state.dashboard.league.name} Fantasy Insights`;
+  elements.freshness.textContent = `Snapshot ${new Date(
+    season.capturedAt || state.dashboard.generatedAt,
+  ).toLocaleString()}`;
+  if (updateUrl) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("league", league.slug);
+    window.history.replaceState(null, "", url);
+  }
+  render();
+  setActiveTab(window.location.hash.slice(1) || "overview", false);
+  elements.league.disabled = false;
+}
+
 async function init() {
   try {
-    const [
-      dashboardResponse,
-      lineupsResponse,
-      logosResponse,
-      managementResponse,
-    ] = await Promise.all([
-      fetch("../data/processed/dashboard.json"),
-      fetch("../data/processed/lineups.json"),
-      fetch("../data/processed/team_logos.json"),
-      fetch("../data/processed/management.json"),
-    ]);
-    if (
-      !dashboardResponse.ok ||
-      !lineupsResponse.ok ||
-      !logosResponse.ok ||
-      !managementResponse.ok
-    ) {
+    const catalogResponse = await fetch("../data/leagues.json");
+    if (!catalogResponse.ok) {
       throw new Error(
-        `Dashboard data failed to load (${dashboardResponse.status}/${lineupsResponse.status}/${logosResponse.status}/${managementResponse.status}). Run the data scripts and serve with serve_dashboard.py.`,
+        `League catalog failed to load (${catalogResponse.status}).`,
       );
     }
-    state.dashboard = await dashboardResponse.json();
-    const lineups = await lineupsResponse.json();
-    state.lineups = lineups.playerWeeks || [];
-    state.logos = await logosResponse.json();
-    state.management = await managementResponse.json();
-    state.lifetime = buildLifetimeSeason();
-    const latestSeason = Math.max(...state.dashboard.seasons.map((item) => item.season));
-    state.season = latestSeason;
-    const season = getSeason();
-    state.endWeek = season.completedRegularPeriod || getCompletedWeeks(season).at(-1) || 1;
-    state.startWeek = 1;
-    state.teamId = numeric(
-      season.teams.find((team) => team.team_name === "Mountaineer Mayhem")?.team_id ??
-        season.teams[0]?.team_id,
+    const catalog = await catalogResponse.json();
+    state.leagueCatalog = catalog.leagues || [];
+    if (!state.leagueCatalog.length) {
+      throw new Error("No fantasy leagues are configured.");
+    }
+    elements.league.innerHTML = state.leagueCatalog
+      .map(
+        (league) =>
+          `<option value="${escapeHtml(league.slug)}">${escapeHtml(league.name)}</option>`,
+      )
+      .join("");
+    const requested = new URLSearchParams(window.location.search).get(
+      "league",
     );
-    elements.freshness.textContent = `Snapshot ${new Date(
-      season.capturedAt || state.dashboard.generatedAt,
-    ).toLocaleString()}`;
-    render();
-    setActiveTab(window.location.hash.slice(1) || "overview", false);
+    const selected =
+      state.leagueCatalog.find(
+        (league) =>
+          league.slug === requested || String(league.id) === requested,
+      ) || state.leagueCatalog[0];
+    await loadLeague(selected.slug, false);
   } catch (error) {
+    elements.league.disabled = false;
     elements.error.hidden = false;
-    elements.error.textContent = error instanceof Error ? error.message : String(error);
+    elements.error.textContent =
+      error instanceof Error ? error.message : String(error);
     console.error(error);
   }
 }
+
+elements.league.addEventListener("change", async () => {
+  try {
+    await loadLeague(elements.league.value);
+  } catch (error) {
+    elements.league.disabled = false;
+    elements.error.hidden = false;
+    elements.error.textContent =
+      error instanceof Error ? error.message : String(error);
+    console.error(error);
+  }
+});
 
 elements.season.addEventListener("change", () => {
   const previousSeason = state.season;
