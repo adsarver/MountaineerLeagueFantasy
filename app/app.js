@@ -68,6 +68,8 @@ const percent = new Intl.NumberFormat("en-US", {
   minimumFractionDigits: 1,
   maximumFractionDigits: 1,
 });
+const CLOSE_LOSS_MARGIN = 10;
+const BLOWOUT_LOSS_MARGIN = 25;
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -331,6 +333,9 @@ function computeSummaries(season, rows) {
         projectionAbsoluteError: 0,
         closeWins: 0,
         closeLosses: 0,
+        closeLossMargin: 0,
+        blowoutLosses: 0,
+        blowoutLossMargin: 0,
       },
     ]),
   );
@@ -353,9 +358,20 @@ function computeSummaries(season, rows) {
     if (row.result === "W") summary.wins += 1;
     else if (row.result === "L") summary.losses += 1;
     else if (row.result === "TIE") summary.ties += 1;
-    if (Math.abs(score - opponentScore) <= 10) {
+    const matchupMargin = Math.abs(score - opponentScore);
+    if (matchupMargin <= CLOSE_LOSS_MARGIN) {
       if (row.result === "W") summary.closeWins += 1;
-      else if (row.result === "L") summary.closeLosses += 1;
+      else if (row.result === "L") {
+        summary.closeLosses += 1;
+        summary.closeLossMargin += matchupMargin;
+      }
+    }
+    if (
+      row.result === "L" &&
+      opponentScore - score >= BLOWOUT_LOSS_MARGIN
+    ) {
+      summary.blowoutLosses += 1;
+      summary.blowoutLossMargin += opponentScore - score;
     }
     const week = `${row.season}-${row.matchup_period}`;
     if (!byWeek.has(week)) byWeek.set(week, []);
@@ -424,6 +440,8 @@ function computeSummaries(season, rows) {
               )
             : 0,
         ),
+        closeLossMargin: round(summary.closeLossMargin),
+        blowoutLossMargin: round(summary.blowoutLossMargin),
       };
     });
 
@@ -900,20 +918,31 @@ function computeManagementAwards(seasonRows) {
       group.topPlayer = player.playerName;
     }
   });
-  const drafting = [...draftGroups.values()]
+  const rankedDrafters = [...draftGroups.values()]
     .map((group) => ({
       ...group,
       points: round(group.points),
       pointsPerPick: round(group.points / Math.max(group.picks, 1)),
     }))
-    .sort(
-      (a, b) =>
-        b.pointsPerPick - a.pointsPerPick ||
-        b.points - a.points ||
-        a.teamName.localeCompare(b.teamName),
-    )[0];
+    .filter((group) => group.picks);
+  const drafting = [...rankedDrafters].sort(
+    (a, b) =>
+      b.pointsPerPick - a.pointsPerPick ||
+      b.points - a.points ||
+      a.teamName.localeCompare(b.teamName),
+  )[0];
+  const draftDayDelusion = [...rankedDrafters].sort(
+    (a, b) =>
+      a.pointsPerPick - b.pointsPerPick ||
+      a.points - b.points ||
+      a.teamName.localeCompare(b.teamName),
+  )[0];
 
   const lineupRows = [...computeLineupSummaries(seasonRows).values()];
+  const namedLineupRows = lineupRows.map((row) => ({
+    ...row,
+    teamName: managementTeamName(row.teamId),
+  }));
   const lineupSavant = lineupRows
     .filter((row) => row.weekCount)
     .map((row) => ({
@@ -925,41 +954,101 @@ function computeManagementAwards(seasonRows) {
         b.startEfficiency - a.startEfficiency ||
         b.starterActual - a.starterActual,
     )[0];
+  const benchFurniture = namedLineupRows
+    .filter((row) => row.weekCount && row.benchActual > 0)
+    .sort(
+      (a, b) =>
+        b.benchActual - a.benchActual ||
+        a.startEfficiency - b.startEfficiency,
+    )[0];
 
+  const transactionKey = (row) =>
+    `${numeric(row.season)}-${row.transaction_id}`;
+  const acquisitionItemsByTransaction = new Map();
+  state.management.transactionItems.forEach((item) => {
+    const key = transactionKey(item);
+    if (!acquisitionItemsByTransaction.has(key)) {
+      acquisitionItemsByTransaction.set(key, []);
+    }
+    acquisitionItemsByTransaction.get(key).push(item);
+  });
+  const acquisitionTransactions = state.management.transactions
+    .filter(
+      (transaction) =>
+        transaction.status === "EXECUTED" &&
+        transaction.type !== "TRADE_ACCEPT" &&
+        transaction.type !== "DRAFT" &&
+        (state.season === "lifetime" ||
+          numeric(transaction.season) === numeric(state.season)),
+    )
+    .sort(
+      (a, b) =>
+        Date.parse(a.processed_at || "") -
+          Date.parse(b.processed_at || "") ||
+        numeric(a.season) - numeric(b.season) ||
+        numeric(a.scoring_period) - numeric(b.scoring_period),
+    );
   const acquisitionTransactionById = new Map(
-    state.management.transactions
-      .filter(
-        (transaction) =>
-          transaction.status === "EXECUTED" &&
-          (state.season === "lifetime" ||
-            numeric(transaction.season) === numeric(state.season)),
-      )
-      .map((transaction) => [
-        transaction.transaction_id,
-        transaction,
-      ]),
+    acquisitionTransactions.map((transaction, index) => [
+      transactionKey(transaction),
+      { index, transaction },
+    ]),
   );
   const acquired = new Map();
   state.management.transactionItems.forEach((item) => {
     if (item.type !== "ADD") return;
-    const transaction = acquisitionTransactionById.get(
-      item.transaction_id,
-    );
-    if (!transaction || transaction.type === "TRADE_ACCEPT") return;
+    const key = transactionKey(item);
+    const acquisitionEvent = acquisitionTransactionById.get(key);
+    if (!acquisitionEvent) return;
+    const { index, transaction } = acquisitionEvent;
     const season = numeric(transaction.season);
     const scoringPeriod = numeric(transaction.scoring_period);
     const destinationTeam = numeric(item.to_team_id);
     const teamId = managementSyntheticId(season, destinationTeam);
     if (!teamId) return;
+    if (
+      !selectedLineupKeys.has(
+        `${season}-${scoringPeriod}-${destinationTeam}`,
+      )
+    ) {
+      return;
+    }
+    const nextDeparture = acquisitionTransactions
+      .slice(index + 1)
+      .find(
+        (candidate) =>
+          numeric(candidate.season) === season &&
+          (
+            acquisitionItemsByTransaction.get(
+              transactionKey(candidate),
+            ) || []
+          ).some(
+            (candidateItem) =>
+              (candidateItem.type === "DROP" ||
+                candidateItem.type === "TRADE") &&
+              numeric(candidateItem.from_team_id) ===
+                destinationTeam &&
+              numeric(candidateItem.player_id) ===
+                numeric(item.player_id),
+          ),
+      );
+    const endPeriod = nextDeparture
+      ? numeric(nextDeparture.scoring_period)
+      : Number.POSITIVE_INFINITY;
     const qualifying = state.lineups.filter(
       (playerWeek) =>
         numeric(playerWeek.season) === season &&
         numeric(playerWeek.team_id) === destinationTeam &&
         numeric(playerWeek.player_id) === numeric(item.player_id) &&
         numeric(playerWeek.scoring_period) >= scoringPeriod &&
+        numeric(playerWeek.scoring_period) < endPeriod &&
+        selectedLineupKeys.has(
+          `${season}-${numeric(
+            playerWeek.scoring_period,
+          )}-${destinationTeam}`,
+        ) &&
         numeric(playerWeek.is_starter) === 1,
     );
-    if (!qualifying.length) return;
     const points = qualifying.reduce(
       (total, playerWeek) =>
         total + numeric(playerWeek.actual_points),
@@ -971,26 +1060,106 @@ function computeManagementAwards(seasonRows) {
         teamName: managementTeamName(teamId),
         points: 0,
         players: 0,
+        additions: 0,
+        productiveAdds: 0,
+        unproductiveAdds: 0,
       });
     }
     const summary = acquired.get(teamId);
     summary.points += points;
-    summary.players += 1;
+    summary.additions += 1;
+    if (qualifying.length) {
+      summary.players += 1;
+      summary.productiveAdds += 1;
+    } else {
+      summary.unproductiveAdds += 1;
+    }
   });
-  const waiverWizard = [...acquired.values()]
+  const rankedAcquisitions = [...acquired.values()].map((row) => ({
+    ...row,
+    points: round(row.points),
+    pointsPerAddition: round(
+      row.points / Math.max(row.additions, 1),
+    ),
+  }));
+  const waiverWizard = rankedAcquisitions
+    .filter((row) => row.productiveAdds)
     .map((row) => ({
       ...row,
-      points: round(row.points),
     }))
     .sort(
       (a, b) =>
         b.points - a.points || a.teamName.localeCompare(b.teamName),
     )[0];
+  const waiverWireLandlord = rankedAcquisitions
+    .filter((row) => row.unproductiveAdds)
+    .sort(
+      (a, b) =>
+        b.unproductiveAdds - a.unproductiveAdds ||
+        a.pointsPerAddition - b.pointsPerAddition ||
+        b.additions - a.additions ||
+        a.teamName.localeCompare(b.teamName),
+    )[0];
 
   return {
     bestDrafter: drafting,
+    draftDayDelusion,
     lineupSavant,
+    benchFurniture,
     waiverWizard,
+    waiverWireLandlord,
+  };
+}
+
+function computeRoastAwards(seasonSummaries, managementAwards) {
+  const projectionCatfish = seasonSummaries
+    .filter(
+      (summary) =>
+        summary.projectedPoints > 0 &&
+        summary.projectionDeltaPerGame < 0,
+    )
+    .sort(
+      (a, b) =>
+        a.projectionDeltaPerGame - b.projectionDeltaPerGame ||
+        a.projectionAccuracy - b.projectionAccuracy,
+    )[0];
+  const communityDoormat = seasonSummaries
+    .filter((summary) => summary.blowoutLosses > 0)
+    .sort(
+      (a, b) =>
+        b.blowoutLosses - a.blowoutLosses ||
+        b.blowoutLossMargin - a.blowoutLossMargin ||
+        a.winPercentage - b.winPercentage,
+    )[0];
+  const almostFamous = seasonSummaries
+    .filter((summary) => summary.closeLosses > 0)
+    .sort(
+      (a, b) =>
+        b.closeLosses - a.closeLosses ||
+        a.closeLossMargin - b.closeLossMargin ||
+        a.winPercentage - b.winPercentage,
+    )[0];
+  const topHalfPfRank = Math.ceil(seasonSummaries.length / 2);
+  const allHypeNoHardware = seasonSummaries
+    .filter(
+      (summary) =>
+        summary.winPercentage < 50 &&
+        summary.pfRank <= topHalfPfRank,
+    )
+    .sort(
+      (a, b) =>
+        b.pfPerGame - a.pfPerGame ||
+        b.allPlayPercentage - a.allPlayPercentage ||
+        a.winPercentage - b.winPercentage,
+    )[0];
+  return {
+    benchFurniture: managementAwards.benchFurniture,
+    projectionCatfish,
+    communityDoormat,
+    almostFamous,
+    allHypeNoHardware,
+    draftDayDelusion: managementAwards.draftDayDelusion,
+    waiverWireLandlord: managementAwards.waiverWireLandlord,
   };
 }
 
@@ -1443,35 +1612,36 @@ function stableJokeIndex(entry, length, salt = 0) {
 function funnyLoserTitle(entry) {
   const team = String(entry.teamName || "This lineup");
   const marginJokes = [
-    () => `${team} got folded, stapled, and mailed to the group chat`,
-    () => `${team} brought a lawn chair to a demolition derby`,
-    () => `The scoreboard asked ${team} if that was the warm-up`,
-    () => `${team} showed up with main-character energy and got written off before halftime`,
-    () => `${team} ordered a beatdown to go, extra humiliation on the side`,
-    () => `The lineup needed a cigarette, a nap, and a different game plan`,
+    () => `The scoreboard kicked ${team}'s ass and charged it a bag fee`,
+    () => `${team} talked big-game shit, then scored like a broken toaster`,
+    () => `${team} brought a lawn chair to an ass-kicking`,
+    () => `${team} got curb-stomped by the math and still asked for analytics`,
+    () => `${team} ordered a beatdown and forgot to request a fucking receipt`,
+    () => `${team} showed up, talked trash, and got its teeth kicked in by the box score`,
   ];
   const projectionJokes = [
-    () => `${team}'s projection had a better night out than the actual lineup`,
-    () => `ESPN promised a party; ${team} delivered one sad beer and an early Uber`,
-    () => `${team} paid for premium cable and got a blank screen with ads`,
-    () => `The projection model bought dinner; ${team} still didn't put out a score`,
-    () => `${team}'s roster ghosted the spreadsheet after saying "on my way"`,
-    () => `The lineup peaked in the group chat, then filed for emotional bankruptcy`,
+    () => `${team}'s projection was bullshit; the actual lineup was worse`,
+    () => `${team} got catfished by its own roster and still paid for dinner`,
+    () => `ESPN promised a banger; ${team} delivered a limp-dick box score`,
+    () => `${team} read the forecast, ignored the storm, and drowned in dumbass decisions`,
+    () => `Projection: points. Reality: ${team} took a shit on the spreadsheet`,
+    () => `The model bought tickets; ${team} pissed itself before kickoff`,
   ];
   const opponentJokes = [
-    () => `${team} made the opponent look like fantasy porn with the questionable plot`,
-    () => `The other roster chose violence; ${team} chose a participation ribbon`,
-    () => `${team} held the camera while the opponent put on the whole damn show`,
-    () => `${team} walked into a trap and somehow brought their own rope`,
-    () => `The opponent robbed the bank; ${team} drove the getaway car`,
-    () => `${team} spent the week talking shit; the opponent arrived with receipts`,
+    () => `The opponent beat ${team} so badly the box score needs a fucking warning label`,
+    () => `${team} spent all week talking shit; the opponent arrived with receipts and a shovel`,
+    () => `The other roster brought a flamethrower; ${team} brought its ass and a lawn chair`,
+    () => `${team} was the opponent's favorite chew toy and somehow paid for the privilege`,
+    () => `The matchup treated ${team} like a doormat, then pissed on the shoes`,
+    () => `The opponent chose violence; ${team} chose to fuck around and find out`,
   ];
   const seasonalJokes = [
-    () => `${team} is now the league's cautionary tale with a team logo`,
-    () => `${team} turned one season into an extended public service announcement`,
-    () => `A full-season dumpster fire with surprisingly expensive graphics`,
-    () => `${team} kept saying "trust the process" while the process called the cops`,
-    () => `The season asked for a hero; ${team} volunteered as the caution tape`,
+    () => `${team} turned a whole season into a slow-motion shitshow`,
+    () => `${team} kept trusting the process while the process called it a dumbass`,
+    () => `${team} didn't have a season; it hosted a public fucking disaster`,
+    () =>
+      `An entire year of ${team}, and the league still asks, "what the fuck happened?"`,
+    () => `${team} is the reason every fantasy season needs a mop and an apology`,
   ];
   const isSeasonal = numeric(entry.count) > 1;
   if (isSeasonal) {
@@ -1500,16 +1670,29 @@ function funnyLoserTitle(entry) {
 }
 
 function funnyWinnerTitle(entry) {
+  const team = String(entry.teamName || "This team");
+  const opponent = String(entry.opponentName || "the opponent");
+  if (numeric(entry.count) > 1) {
+    const seasonalJokes = [
+      `${team} made the standings its bitch, then asked why everyone looked tired`,
+      `${team} won so damn much the group chat started filing complaints`,
+      `Every week, ${team} showed up with receipts, swagger, and zero fucks`,
+      `${team} turned the league into roadkill and called it a resume booster`,
+    ];
+    return seasonalJokes[
+      stableJokeIndex(entry, seasonalJokes.length, "season-winner")
+    ];
+  }
   if (
     entry.winMargin >= entry.projectionOverperformance &&
     entry.winMargin >= entry.opponentUnderperformance
   ) {
-    return "Left the Victory Formation in All Game";
+    return `${team} beat the brakes off ${opponent} and talked all the shit`;
   }
   if (entry.projectionOverperformance >= entry.opponentUnderperformance) {
-    return "Projected for a Win, Delivered an Investigation";
+    return `${team} told the projection model to fuck off and made it true`;
   }
-  return "Accepted the Opponent's Voluntary Surrender";
+  return `${opponent} shit the bed; ${team} collected the receipt and the win`;
 }
 
 function renderSeasonAwards(
@@ -1522,6 +1705,10 @@ function renderSeasonAwards(
     .sort((a, b) => b.luckWins - a.luckWins || b.allPlayPercentage - a.allPlayPercentage)[0];
   const awardScope =
     state.season === "lifetime" ? "Lifetime" : "Whole-season";
+  const roastAwards = computeRoastAwards(
+    seasonSummaries,
+    managementAwards,
+  );
   const cards = [
     {
       type: "loser",
@@ -1552,7 +1739,7 @@ function renderSeasonAwards(
       },
       metric: scheduleLuckiest && signed(scheduleLuckiest.luckWins),
       unit: "wins vs. all-play",
-      headline: "The Schedule Committee Sends Its Regards",
+      headline: "Luck Wiped This Team's Ass All Season",
       details: scheduleLuckiest &&
         `${scheduleLuckiest.wins}-${scheduleLuckiest.losses}-${scheduleLuckiest.ties} actual · ${number.format(scheduleLuckiest.expectedWins)} expected all-play wins`,
     },
@@ -1562,7 +1749,7 @@ function renderSeasonAwards(
       entry: awards.seasonEscape,
       metric: awards.seasonEscape && signed(awards.seasonEscape.projectionSwing),
       unit: "projection swing",
-      headline: "Pulled a Win From the Spreadsheet's Cold Hands",
+      headline: "Pulled a Fucking Win Out of Its Ass",
       details: awards.seasonEscape &&
         `${awards.seasonEscape.count} wins · actual margin beat pregame projection`,
     },
@@ -1574,7 +1761,7 @@ function renderSeasonAwards(
         managementAwards.bestDrafter &&
         number.format(managementAwards.bestDrafter.pointsPerPick),
       unit: "drafted starter PF / pick",
-      headline: "Turned the Draft Board Into a Cheat Code",
+      headline: "Turned Draft Day Into a Fucking Crime Scene",
       details:
         managementAwards.bestDrafter &&
         `${number.format(managementAwards.bestDrafter.points)} PF · ${managementAwards.bestDrafter.picks} picks · top: ${managementAwards.bestDrafter.topPlayer || "—"}`,
@@ -1588,7 +1775,7 @@ function renderSeasonAwards(
         managementAwards.lineupSavant &&
         `${percent.format(managementAwards.lineupSavant.startEfficiency)}%`,
       unit: "available roster points started",
-      headline: "Left the Bench With Nothing to Complain About",
+      headline: "Start/Sit Decisions: Zero Dumbassery Detected",
       details:
         managementAwards.lineupSavant &&
         `${number.format(managementAwards.lineupSavant.starterActual)} starter PF · ${number.format(managementAwards.lineupSavant.benchActual)} bench PF`,
@@ -1605,10 +1792,118 @@ function renderSeasonAwards(
         managementAwards.waiverWizard &&
         number.format(managementAwards.waiverWizard.points),
       unit: "starter PF from additions",
-      headline: "Turned the Free-Agent Wire Into Lunch Money",
+      headline: "Turned the Waiver Wire Into a Fucking ATM",
       details:
         managementAwards.waiverWizard &&
         `${managementAwards.waiverWizard.players} productive additions with completed starts${state.season === "lifetime" ? " · ESPN returned 2026 acquisition history only" : ""}`,
+      unavailable:
+        "ESPN did not return executed acquisition history for this window.",
+    },
+    {
+      type: "bench",
+      label: `${awardScope} bench furniture`,
+      entry: roastAwards.benchFurniture,
+      metric:
+        roastAwards.benchFurniture &&
+        number.format(roastAwards.benchFurniture.benchActual),
+      unit: "PF rotting on the bench",
+      headline: "The Bench Had Bigger Balls Than the Starting Lineup",
+      details:
+        roastAwards.benchFurniture &&
+        `${number.format(roastAwards.benchFurniture.benchPointsPerWeek)} bench PF/week · ${number.format(100 - roastAwards.benchFurniture.startEfficiency)}% of available PF ignored`,
+      unavailable: "No bench production is available for this window.",
+    },
+    {
+      type: "projection",
+      label: `${awardScope} projection catfish`,
+      entry: roastAwards.projectionCatfish,
+      metric:
+        roastAwards.projectionCatfish &&
+        signed(
+          roastAwards.projectionCatfish.projectionDeltaPerGame,
+        ),
+      unit: "PF/game vs. projection",
+      headline: "Catfished the League With Fake-Ass Projections",
+      details:
+        roastAwards.projectionCatfish &&
+        `${signed(roastAwards.projectionCatfish.projectionDelta)} total · ${percent.format(roastAwards.projectionCatfish.projectionAccuracy)}% projection accuracy`,
+      unavailable:
+        "Every team met its starter projections in this window.",
+    },
+    {
+      type: "blowout",
+      label: `${awardScope} community doormat`,
+      entry: roastAwards.communityDoormat,
+      metric:
+        roastAwards.communityDoormat &&
+        String(roastAwards.communityDoormat.blowoutLosses),
+      unit: `losses by ${BLOWOUT_LOSS_MARGIN}+ points`,
+      headline: "Got Its Ass Beat Often Enough to Become League Furniture",
+      details:
+        roastAwards.communityDoormat &&
+        `${number.format(roastAwards.communityDoormat.blowoutLossMargin)} combined loss margin · ${roastAwards.communityDoormat.losses} losses overall`,
+      unavailable:
+        `No loss reached the ${BLOWOUT_LOSS_MARGIN}-point blowout line.`,
+    },
+    {
+      type: "close",
+      label: `${awardScope} almost famous`,
+      entry: roastAwards.almostFamous,
+      metric:
+        roastAwards.almostFamous &&
+        String(roastAwards.almostFamous.closeLosses),
+      unit: `losses by ${CLOSE_LOSS_MARGIN} points or less`,
+      headline: 'Built a Whole Season Out of "Fuck, We Were Close"',
+      details:
+        roastAwards.almostFamous &&
+        `${number.format(roastAwards.almostFamous.closeLossMargin)} total points short · ${roastAwards.almostFamous.losses} losses overall`,
+      unavailable:
+        `No loss landed inside the ${CLOSE_LOSS_MARGIN}-point close-game line.`,
+    },
+    {
+      type: "hype",
+      label: `${awardScope} all hype, no hardware`,
+      entry: roastAwards.allHypeNoHardware,
+      metric:
+        roastAwards.allHypeNoHardware &&
+        number.format(roastAwards.allHypeNoHardware.pfPerGame),
+      unit: "PF/G with a losing record",
+      headline: "Big PF, Shit Record—Premium-Grade Bullshit",
+      details:
+        roastAwards.allHypeNoHardware &&
+        `PF rank #${roastAwards.allHypeNoHardware.pfRank} · ${roastAwards.allHypeNoHardware.wins}-${roastAwards.allHypeNoHardware.losses}-${roastAwards.allHypeNoHardware.ties} actual · ${number.format(roastAwards.allHypeNoHardware.allPlayPercentage)}% all-play`,
+      unavailable:
+        "No top-half scoring team finished with a losing record.",
+    },
+    {
+      type: "draft-bad",
+      label: `${awardScope} draft day delusion`,
+      entry: roastAwards.draftDayDelusion,
+      metric:
+        roastAwards.draftDayDelusion &&
+        number.format(roastAwards.draftDayDelusion.pointsPerPick),
+      unit: "drafted starter PF / pick",
+      headline: "Drafted Like a Genius. Produced Like a Fucking Dumbass.",
+      details:
+        roastAwards.draftDayDelusion &&
+        `${number.format(roastAwards.draftDayDelusion.points)} PF · ${roastAwards.draftDayDelusion.picks} picks · ${roastAwards.draftDayDelusion.starts} completed starts`,
+      unavailable: "No draft-player scoring joins are available.",
+    },
+    {
+      type: "waiver-bad",
+      label:
+        state.season === "lifetime"
+          ? "Available-history waiver wire landlord · 2026"
+          : `${awardScope} waiver wire landlord`,
+      entry: roastAwards.waiverWireLandlord,
+      metric:
+        roastAwards.waiverWireLandlord &&
+        String(roastAwards.waiverWireLandlord.unproductiveAdds),
+      unit: "adds with zero starter PF",
+      headline: "Hoarded Players and Got Fuck-All in Return",
+      details:
+        roastAwards.waiverWireLandlord &&
+        `${number.format(roastAwards.waiverWireLandlord.points)} starter PF across ${roastAwards.waiverWireLandlord.additions} additions · ${roastAwards.waiverWireLandlord.productiveAdds} productive`,
       unavailable:
         "ESPN did not return executed acquisition history for this window.",
     },

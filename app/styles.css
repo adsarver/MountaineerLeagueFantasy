@@ -550,6 +550,34 @@ input:focus {
   --award-color: #c7e65a;
 }
 
+.award-card--bench {
+  --award-color: #ffb86b;
+}
+
+.award-card--projection {
+  --award-color: #ff6b9e;
+}
+
+.award-card--blowout {
+  --award-color: #ff6868;
+}
+
+.award-card--close {
+  --award-color: #f6b73c;
+}
+
+.award-card--hype {
+  --award-color: #d99cff;
+}
+
+.award-card--draft-bad {
+  --award-color: #ff8b54;
+}
+
+.award-card--waiver-bad {
+  --award-color: #b8ce49;
+}
+
 .award-card--trade {
   --award-color: #d99cff;
 }
